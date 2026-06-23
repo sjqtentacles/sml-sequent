@@ -1,0 +1,263 @@
+(* test.sml - TDD suite for sml-sequent.
+
+   Conventions exercised here (see README / sequent.sml for the full account):
+
+   * The deriv datatype stores only rules and premises, never the sequents.
+     `check` reconstructs the end-sequent bottom-up using the POSITIONAL
+     convention: the principal formula of each rule sits at the HEAD of the
+     relevant zone of its premise(s), and contexts are matched as MULTISETS
+     (order-insensitive, comparing via Logic.pretty-sorted lists).
+
+   * The calculus is MULTIPLICATIVE: binary rules split context between the
+     premises, so leaves shrink to the bare axiom [A] |- [A]. Explicit
+     weakening is never produced by `prove`; `check` accepts WeakL/WeakR as
+     structural no-ops.
+
+   * Returned sequents are canonical: both zones sorted by Logic.pretty. *)
+
+structure Tests = struct
+  open Harness
+
+  structure S = Sequent
+  structure L = Logic
+
+  fun V s = L.Var s
+  val A = V "A" and B = V "B" and C = V "C"
+  val p = V "p" and q = V "q" and r = V "r"
+  fun imp a b = L.Imp (a, b)
+  fun conj a b = L.And (a, b)
+  fun disj a b = L.Or (a, b)
+  val nt = L.Not
+
+  (* canonicalise a sequent the way check does, for comparison *)
+  fun insSort cmp =
+    let fun ins (x, []) = [x]
+          | ins (x, y::ys) = if cmp (x, y) then x :: y :: ys else y :: ins (x, ys)
+    in List.foldr ins [] end
+  fun sortZ xs = insSort (fn (a,b) => L.pretty a <= L.pretty b) xs
+  fun canon (g, d) = (sortZ g, sortZ d)
+  fun seqEq (s1 : S.sequent) (s2 : S.sequent) =
+    let val (g1,d1) = canon s1 and (g2,d2) = canon s2
+        fun pl xs = String.concatWith "," (map L.pretty xs)
+    in pl g1 = pl g2 andalso pl d1 = pl d2 end
+
+  fun parse s = L.parse s
+
+  fun runAll () =
+  let
+    (* ----------------------------------------------------- sequentToString / propEq *)
+    val () = section "sequentToString and propEq"
+    val () = checkString "empty turnstile"
+      ("|-", S.sequentToString ([], []))
+    val () = checkString "single antecedent"
+      ("A |-", S.sequentToString ([A], []))
+    val () = checkString "single succedent"
+      ("|- A", S.sequentToString ([], [A]))
+    val () = checkString "both sides"
+      ("A |- B", S.sequentToString ([A], [B]))
+    val () = checkString "multi sorted"
+      ("A, B |- C", S.sequentToString ([B, A], [C]))
+    val () = checkBool "propEq reflexive" (true, S.propEq (imp A B) (imp A B))
+    val () = checkBool "propEq distinct"  (false, S.propEq A B)
+
+    (* ----------------------------------------------------- check: leaves *)
+    val () = section "check: axioms and constants"
+    val () = check "Ax returns A |- A"   (seqEq (S.check S.LK (S.Ax A)) ([A],[A]))
+    val () = check "TopR returns |- 1"   (seqEq (S.check S.LK S.TopR) ([], [L.TrueP]))
+    val () = check "BotL returns 0 |-"   (seqEq (S.check S.LK S.BotL) ([L.FalseP], []))
+
+    (* ----------------------------------------------------- check: unary rules *)
+    val () = section "check: unary rules"
+    (* NotR d: premise (a::G, D) -> (G, ~a::D). premise Ax A = (A|-A);
+       head of antecedent A becomes ~A on right: conclusion ( |- ~A, A). *)
+    val () = check "NotR over Ax A"
+      (seqEq (S.check S.LK (S.NotR (S.Ax A))) ([], [nt A, A]))
+    (* NotL d: premise (G, a::D) -> (~a::G, D). premise Ax A = (A|-A);
+       head of succedent A -> ~A on left: (~A, A |- ). *)
+    val () = check "NotL over Ax A"
+      (seqEq (S.check S.LK (S.NotL (S.Ax A))) ([nt A, A], []))
+    (* AndL d: premise (a::b::G, D) -> (And(a,b)::G, D).
+       Need premise with two antecedent heads. Build via Ax then... use a derivation
+       whose end-sequent is (A::B::nil |- ...). We can get A,B |- A by WeakL no-op?
+       Simpler: premise = check of some deriv giving (A::B |- B). Use AndL on a deriv
+       proving B from A,B. Construct: Ax B has B|-B; we need A in antecedent too.
+       Use WeakL (no-op) won't add A. Instead build directly through ImpR-free path:
+       just test AndL on a manually shaped premise using a Cut-free composite below.
+       We test AndL via prove instead; here check a minimal one we CAN build:
+       premise must literally evaluate to (A::B::G,...). The only leaf giving two
+       antecedent formulas is none. So test AndL through `proves` on prove output. *)
+
+    (* AndR(d1,d2): premise1 (G, a::D), premise2 (G, b::D) same G,D ->
+       (G, And(a,b)::D). Build with d1 = Ax A (A|-A) won't share context with Ax B.
+       Use d1=Ax A: (A|-A), but we need premise1 succedent head = a, antecedent G.
+       For AndR we need both premises to have the SAME context G,D. Take
+       G=[A], D=[]; premise1 must be (A |- a, ) and premise2 (A |- b, ).
+       We can get (A |- A) = premise with G=[],D=[]? No. Use Ax for shared atom:
+       To keep this test buildable, test AndR via prove. *)
+
+    (* OrR d: premise (G, a::b::D) -> (G, Or(a,b)::D).
+       Build premise with two succedent heads: NotL(Ax A) gives (~A,A|-) no.
+       We get two succedent formulas from NotR(Ax A) = ( |- ~A, A). Then OrR:
+       head two succedent formulas ~A,A -> Or(~A,A) :: rest. conclusion
+       ( |- Or(~A,A) ). *)
+    val () = check "OrR over (|- ~A, A)"
+      (seqEq (S.check S.LK (S.OrR (S.NotR (S.Ax A)))) ([], [disj (nt A) A]))
+
+    (* ImpR d: premise (a::G, b::D) -> (G, Imp(a,b)::D).
+       premise Ax A = (A |- A): antecedent head A = a, succedent head A = b.
+       conclusion ( |- Imp(A,A) ). *)
+    val () = check "ImpR over Ax A gives |- A->A"
+      (seqEq (S.check S.LK (S.ImpR (S.Ax A))) ([], [imp A A]))
+
+    (* ----------------------------------------------------- check rejects malformed *)
+    val () = section "check rejects malformed derivations"
+    (* AndR needs a succedent formula in each premise; BotL has none -> Invalid. *)
+    val () = checkRaises "AndR with empty-succedent premise"
+      (fn () => S.check S.LK (S.AndR (S.BotL, S.Ax B)))
+    (* NotR with empty antecedent premise: TopR = (|- 1) has empty antecedent,
+       so NotR has no head to make principal -> Invalid. *)
+    val () = checkRaises "NotR on empty antecedent"
+      (fn () => S.check S.LK (S.NotR S.TopR))
+    (* OrR needs two succedent formulas; Ax A has one -> Invalid. *)
+    val () = checkRaises "OrR on single succedent"
+      (fn () => S.check S.LK (S.OrR (S.Ax A)))
+    (* LJ rejects multi-succedent: NotR(Ax A) yields |- ~A, A (two on right) ->
+       Invalid under LJ. *)
+    val () = checkRaises "LJ rejects multi-succedent"
+      (fn () => S.check S.LJ (S.NotR (S.Ax A)))
+
+    (* ----------------------------------------------------- prove / provable LK *)
+    val () = section "prove / provable: LK tautologies"
+    fun lkProv s = S.provable S.LK ([], [parse s])
+    val () = checkBool "p -> p"          (true, lkProv "p -> p")
+    val () = checkBool "p | ~p"          (true, lkProv "p | ~p")
+    val () = checkBool "contrapositive"  (true, lkProv "(p->q)->(~q->~p)")
+    val () = checkBool "Peirce"          (true, lkProv "((p->q)->p)->p")
+    val () = checkBool "De Morgan"       (true, lkProv "~(p & q) -> (~p | ~q)")
+    val () = checkBool "and elim"        (true, lkProv "p & q -> p")
+    val () = checkBool "non-taut p->q"   (false, lkProv "p -> q")
+    val () = checkBool "non-taut p"      (false, lkProv "p")
+
+    (* provable LK matches Logic.isTautology over a corpus, BOTH directions *)
+    val () = section "LK provable iff Logic.isTautology (corpus)"
+    val corpus =
+      [ "p -> p", "p | ~p", "p & q -> p", "p -> (q -> p)",
+        "((p->q)->p)->p", "~(p & q) -> (~p | ~q)", "(p -> q) -> (~q -> ~p)",
+        "p -> q", "p", "p & ~p", "(p <-> q) -> (q <-> p)",
+        "(p -> (q -> r)) -> ((p -> q) -> (p -> r))",
+        "p | q -> q | p", "~~p -> p", "p -> ~~p" ]
+    val () = List.app
+      (fn s =>
+         let val phi = parse s
+             val taut = L.isTautology phi
+             val prov = S.provable S.LK ([], [phi])
+         in checkBool ("LK " ^ s ^ " (=" ^ Bool.toString taut ^ ")") (taut, prov) end)
+      corpus
+
+    (* ----------------------------------------------------- LJ *)
+    val () = section "prove / provable: LJ"
+    fun ljProv s = S.provable S.LJ ([], [parse s])
+    val () = checkBool "LJ p -> p"        (true, ljProv "p -> p")
+    val () = checkBool "LJ p & q -> p"    (true, ljProv "p & q -> p")
+    val () = checkBool "LJ S combinator"
+      (true, ljProv "(p -> (q -> r)) -> ((p -> q) -> (p -> r))")
+    val () = checkBool "LJ rejects excluded middle"  (false, ljProv "p | ~p")
+    val () = checkBool "LJ rejects Peirce"           (false, ljProv "((p->q)->p)->p")
+    val () = checkBool "LJ rejects DNE"              (false, ljProv "~~p -> p")
+    (* both classically provable *)
+    val () = checkBool "LK proves excluded middle"   (true, lkProv "p | ~p")
+    val () = checkBool "LK proves Peirce"            (true, lkProv "((p->q)->p)->p")
+
+    (* ----------------------------------------------------- proves: end-sequent matches *)
+    val () = section "prove output checks to the goal"
+    val () = check "prove p->p output checks"
+      (case S.prove S.LK ([], [imp p p]) of
+          SOME d => seqEq (S.check S.LK d) ([], [imp p p])
+        | NONE => false)
+    val () = check "proves wrapper agrees"
+      (case S.prove S.LK ([], [imp p p]) of
+          SOME d => S.proves S.LK d ([], [imp p p])
+        | NONE => false)
+
+    (* ----------------------------------------------------- isCutFree *)
+    val () = section "isCutFree"
+    val () = check "Ax is cut-free"   (S.isCutFree (S.Ax A))
+    val () = check "Cut is not cut-free"
+      (not (S.isCutFree (S.Cut (A, S.Ax A, S.Ax A))))
+    val () = check "prove output is cut-free"
+      (List.all
+         (fn s => case S.prove S.LK ([], [parse s]) of
+                     SOME d => S.isCutFree d
+                   | NONE => false)
+         [ "p -> p", "p | ~p", "((p->q)->p)->p", "p & q -> p" ])
+
+    (* ----------------------------------------------------- cut elimination *)
+    val () = section "cutElim"
+    (* Build a cut: prove p->r from p->q and q->r via a cut on q.
+       We construct derivations for the two premises with prove, then Cut on the
+       shared formula and wrap to the target. Simplest: cut on a formula and check
+       the end-sequent is preserved by cutElim and the result is cut-free. *)
+
+    (* Cut(A, d1, d2): d1 proves (G |- A, D), d2 proves (A::G' |- D').
+       Take d1 = Ax A : (A |- A) so G=[], D=[], cut formula A on right.
+       d2 = Ax A : (A |- A) so G'=[], D'=[A], A at antecedent head.
+       conclusion (G,G' |- D,D') = (A |- A). cutElim should give cut-free deriv
+       of (A |- A). *)
+    val cut1 = S.Cut (A, S.Ax A, S.Ax A)
+    val () = check "cut1 checks to A |- A"
+      (seqEq (S.check S.LK cut1) ([A],[A]))
+    val () = check "cutElim cut1 same end-sequent"
+      (seqEq (S.check S.LK (S.cutElim S.LK cut1)) ([A],[A]))
+    val () = check "cutElim cut1 is cut-free"
+      (S.isCutFree (S.cutElim S.LK cut1))
+
+    (* A principal cut on a conjunction: d1 proves (A, B |- And(A,B)) via AndR,
+       d2 proves (And(A,B) |- A) via AndL. Cut on And(A,B). *)
+    (* d1: AndR(Ax A, Ax B) requires shared context; contexts [A] vs [B] differ,
+       so instead use multiplicative AndR which SPLITS: we cannot hand-build that
+       trivially. Use prove to get the premises. *)
+    val SOME dAndComm =
+      S.prove S.LK ([conj A B], [conj B A])   (* A&B |- B&A *)
+    val () = check "A&B |- B&A provable" true
+    val () = check "its proof cut-free" (S.isCutFree dAndComm)
+    val () = check "cutElim identity on cut-free keeps end-sequent"
+      (seqEq (S.check S.LK (S.cutElim S.LK dAndComm)) ([conj A B],[conj B A]))
+
+    (* Build a genuine multi-step cut and eliminate it. Cut on q to chain
+       p->q and q->r into p |- r. Premises via prove:
+         d1 proves (p, p->q |- q)   [from p and p->q derive q]
+         d2 proves (q, q->r |- r)   [from q and q->r derive r]
+       Cut(q, d1, d2) : (p, p->q, q->r |- r). *)
+    val SOME dMp1 = S.prove S.LK ([p, imp p q], [q])
+    val SOME dMp2 = S.prove S.LK ([q, imp q r], [r])
+    val cutChain = S.Cut (q, dMp1, dMp2)
+    val chainSeq = S.check S.LK cutChain
+    val () = check "cut chain checks (p, p->q, q->r |- r)"
+      (seqEq chainSeq ([p, imp p q, imp q r], [r]))
+    val cutChainElim = S.cutElim S.LK cutChain
+    val () = check "cutElim chain preserves end-sequent"
+      (seqEq (S.check S.LK cutChainElim) chainSeq)
+    val () = check "cutElim chain is cut-free" (S.isCutFree cutChainElim)
+
+    (* ----------------------------------------------------- proveThm / isThm *)
+    val () = section "proveThm / isThm"
+    val () = checkBool "isThm LK Peirce"        (true, S.isThm S.LK (parse "((p->q)->p)->p"))
+    val () = checkBool "isThm LJ Peirce"        (false, S.isThm S.LJ (parse "((p->q)->p)->p"))
+    val () = checkBool "isThm LK excluded mid"  (true, S.isThm S.LK (parse "p | ~p"))
+    val () = checkBool "isThm LJ excluded mid"  (false, S.isThm S.LJ (parse "p | ~p"))
+    val () = checkBool "isThm LJ p->p"          (true, S.isThm S.LJ (parse "p -> p"))
+    val () = check "proveThm produces checkable proof"
+      (case S.proveThm S.LK (parse "p -> p") of
+          SOME d => seqEq (S.check S.LK d) ([], [imp p p])
+        | NONE => false)
+    (* isThm LK = isTautology on the corpus theorems *)
+    val () = List.app
+      (fn s => checkBool ("isThm LK = isTautology " ^ s)
+                 (L.isTautology (parse s), S.isThm S.LK (parse s)))
+      corpus
+  in
+    Harness.run ()
+  end
+
+  val run = runAll
+end

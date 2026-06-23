@@ -1,0 +1,12 @@
+(* Source files for the sml-sequent library, in dependency order.
+
+   sml-logic is loaded first so that `structure Logic` and the `Logic.prop`
+   formula type are in scope: sequents are built over Logic.prop and the LK
+   cross-check uses Logic.isTautology. *)
+
+$(SML_LIB)/basis/basis.mlb
+
+../sml-logic/sources.mlb
+
+sequent.sig
+sequent.sml

@@ -1,0 +1,5 @@
+package github.com/sjqtentacles/sml-sequent
+
+require {
+  github.com/sjqtentacles/sml-logic
+}
