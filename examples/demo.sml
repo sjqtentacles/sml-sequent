@@ -73,8 +73,10 @@ val () =
        cut on q to obtain  p, p->q, q->r |- r. *)
     val p = L.parse "p" and q = L.parse "q" and r = L.parse "r"
     val pq = L.parse "p -> q" and qr = L.parse "q -> r"
-    val SOME left  = S.prove S.LK ([p, pq], [q])
-    val SOME right = S.prove S.LK ([q, qr], [r])
+    (* valOf keeps the bindings exhaustive: Poly/ML's use-loading would print
+       a nonexhaustive-binding warning to stdout, breaking demo byte-identity. *)
+    val left  = valOf (S.prove S.LK ([p, pq], [q]))
+    val right = valOf (S.prove S.LK ([q, qr], [r]))
     val cutful  = S.Cut (q, left, right)
     val seqBefore = S.check S.LK cutful
     val cutfree = S.cutElim S.LK cutful
