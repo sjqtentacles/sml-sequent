@@ -57,8 +57,15 @@
    `prove` is CANONICAL: each zone sorted by Logic.pretty, so output is
    byte-identical under MLton and Poly/ML.
 
-   For LJ the single-conclusion discipline is enforced (`ljOk`): every node of
-   the derivation admits a reading whose succedent has at most one formula.
+   For LJ the single-conclusion discipline is enforced: every node of the
+   derivation must have at most one succedent formula.  The two premises that
+   classically read  G |- a, b  (that of OrR, the second one of IffL) are written
+   in LJ as a right-weakening of a proof of  G |- a  or of  G |- b,  e.g.
+         OrR (weakRtail (b, d))     from d : G |- a   conclude  G |- a|b
+         OrR (weakRhead (a, d))     from d : G |- b   conclude  G |- a|b
+   and only the proof under the weakening has to keep to one formula.  NotL,
+   ImpL and IffL may keep their principal formula in the premise G |- a; the
+   conclusion then has it once.
 *)
 
 structure Sequent :> SEQUENT =
@@ -92,7 +99,9 @@ struct
 
   (* ------------------------------------------------------------------ props *)
 
-  fun propEq a b = (L.pretty a = L.pretty b)
+  (* structural: two different formulas can print alike, e.g. the atom named
+     "0" and the constant FalseP *)
+  fun propEq (a : prop) b = (a = b)
   fun pcmp (a, b) = String.compare (L.pretty a, L.pretty b)
   fun ple (a, b) = (case pcmp (a, b) of GREATER => false | _ => true)
 
@@ -125,13 +134,7 @@ struct
 
   fun canon (g, d) = (sortZ g, sortZ d) : sequent
 
-  (* multiset equality by sorted pretty forms *)
-  fun zoneEq (xs, ys) =
-    let val sx = map L.pretty (sortZ xs)
-        val sy = map L.pretty (sortZ ys)
-    in sx = sy end
-
-  (* remove ONE occurrence of a from xs (by pretty equality); NONE if absent *)
+  (* remove ONE occurrence of a from xs; NONE if absent *)
   fun removeOne (a, xs) =
     let fun go [] = NONE
           | go (y::ys) =
@@ -150,6 +153,21 @@ struct
         Ax xr => if propEq x xr then SOME l
                  else (case l of Ax xl => if propEq x xl then SOME r else NONE | _ => NONE)
       | _ => (case l of Ax xl => if propEq x xl then SOME r else NONE | _ => NONE)
+
+  (* LJ has no two-formula succedents, so a premise that must read  G |- a, b
+     (that of OrR, the second one of IffL) is written there as a right-weakening
+     of  G |- a  or  G |- b.  SOME (added formula, base proof) for that shape. *)
+  fun rightWeakened (WeakR (Cut (x, l, r))) =
+        Option.map (fn base => (x, base)) (weakBase (x, l, r))
+    | rightWeakened _ = NONE
+
+  (* conclude with the principal formula x on the left of zone g.  An LJ left
+     rule may keep x in its left premise (G3ip), in which case the conclusion
+     contracts the two copies. *)
+  fun principalL sys (x, g) =
+    case (sys, removeOne (x, g)) of
+        (LJ, SOME g') => x :: g'
+      | _ => x :: g
 
   (* rebuild a recognised weakening encoding, swapping in a new base proof while
      keeping the head/tail orientation. *)
@@ -189,58 +207,61 @@ struct
   fun fail msg = raise Invalid msg
 
   (* compute the RAW (un-canonicalised) end-sequent of d, validating each rule. *)
-  fun chk d : sequent =
+  fun chk sys d : sequent =
     case d of
         Ax a => ([a], [a])
       | TopR => ([], [L.TrueP])
       | BotL => ([L.FalseP], [])
       | NotR d1 =>
-          (case chk d1 of
+          (case chk sys d1 of
               (a :: g, dd) => (g, L.Not a :: dd)
             | _ => fail "NotR: premise antecedent is empty")
       | NotL d1 =>
-          (case chk d1 of
-              (g, a :: dd) => (L.Not a :: g, dd)
+          (case chk sys d1 of
+              (g, a :: dd) => (principalL sys (L.Not a, g), dd)
             | _ => fail "NotL: premise succedent is empty")
       | AndL d1 =>
-          (case chk d1 of
+          (case chk sys d1 of
               (a :: b :: g, dd) => (L.And (a, b) :: g, dd)
             | _ => fail "AndL: premise needs two antecedent formulas")
       | AndR (d1, d2) =>
-          (case (chk d1, chk d2) of
+          (case (chk sys d1, chk sys d2) of
               ((g1, a :: dd1), (g2, b :: dd2)) =>
                 (mergeZ (g1, g2), L.And (a, b) :: mergeZ (dd1, dd2))
             | _ => fail "AndR: each premise needs a succedent formula")
       | OrR d1 =>
-          (case chk d1 of
+          (case chk sys d1 of
               (g, a :: b :: dd) => (g, L.Or (a, b) :: dd)
             | _ => fail "OrR: premise needs two succedent formulas")
       | OrL (d1, d2) =>
-          (case (chk d1, chk d2) of
+          (case (chk sys d1, chk sys d2) of
               ((a :: g1, dd1), (b :: g2, dd2)) =>
                 (L.Or (a, b) :: mergeZ (g1, g2), mergeZ (dd1, dd2))
             | _ => fail "OrL: each premise needs an antecedent formula")
       | ImpR d1 =>
-          (case chk d1 of
+          (case chk sys d1 of
               (a :: g, b :: dd) => (g, L.Imp (a, b) :: dd)
             | _ => fail "ImpR: premise needs antecedent and succedent heads")
       | ImpL (d1, d2) =>
-          (case (chk d1, chk d2) of
+          (case (chk sys d1, chk sys d2) of
               ((g1, a :: dd1), (b :: g2, dd2)) =>
-                (L.Imp (a, b) :: mergeZ (g1, g2), mergeZ (dd1, dd2))
+                (principalL sys (L.Imp (a, b), mergeZ (g1, g2)), mergeZ (dd1, dd2))
             | _ => fail "ImpL: premise shapes wrong")
       | IffR (d1, d2) =>
-          (case (chk d1, chk d2) of
+          (case (chk sys d1, chk sys d2) of
               ((a :: g1, b :: dd1), (b' :: g2, a' :: dd2)) =>
                 if propEq a a' andalso propEq b b'
                 then (mergeZ (g1, g2), L.Iff (a, b) :: mergeZ (dd1, dd2))
                 else fail "IffR: premise formulas do not align"
             | _ => fail "IffR: premise shapes wrong")
       | IffL (d1, d2) =>
-          (case (chk d1, chk d2) of
+          (case (chk sys d1, chk sys d2) of
               ((a :: b :: g1, dd1), (g2, a' :: b' :: dd2)) =>
                 if propEq a a' andalso propEq b b'
-                then (L.Iff (a, b) :: mergeZ (g1, g2), mergeZ (dd1, dd2))
+                then (principalL sys (L.Iff (a, b),
+                                      case sys of LK => mergeZ (g1, g2)
+                                                | LJ => mergeZ (g2, g1)),
+                      mergeZ (dd1, dd2))
                 else fail "IffL: premise formulas do not align"
             | _ => fail "IffL: premise shapes wrong")
       | WeakL d1 =>
@@ -255,18 +276,18 @@ struct
                 (case (l, r) of
                     (_, Ax xr) =>
                       if propEq x xr
-                      then let val (g, dd) = chk l in (g @ [x], dd) end
+                      then let val (g, dd) = chk sys l in (g @ [x], dd) end
                       else (case l of
                               Ax xl => if propEq x xl
-                                       then let val (g, dd) = chk r in (x :: g, dd) end
-                                       else chk d1
-                            | _ => chk d1)
+                                       then let val (g, dd) = chk sys r in (x :: g, dd) end
+                                       else chk sys d1
+                            | _ => chk sys d1)
                   | (Ax xl, _) =>
                       if propEq x xl
-                      then let val (g, dd) = chk r in (x :: g, dd) end
-                      else chk d1
-                  | _ => chk d1)
-            | _ => chk d1)
+                      then let val (g, dd) = chk sys r in (x :: g, dd) end
+                      else chk sys d1
+                  | _ => chk sys d1)
+            | _ => chk sys d1)
       | WeakR d1 =>
           (* Functional right-weakening.  Two encodings:
                WeakR (Cut (X, base, Ax X))  -> prepend X to the succedent
@@ -276,21 +297,21 @@ struct
                 (case (l, r) of
                     (Ax xl, _) =>
                       if propEq x xl
-                      then let val (g, dd) = chk r in (g, dd @ [x]) end
+                      then let val (g, dd) = chk sys r in (g, dd @ [x]) end
                       else (case r of
                               Ax xr => if propEq x xr
-                                       then let val (g, dd) = chk l in (g, x :: dd) end
-                                       else chk d1
-                            | _ => chk d1)
+                                       then let val (g, dd) = chk sys l in (g, x :: dd) end
+                                       else chk sys d1
+                            | _ => chk sys d1)
                   | (_, Ax xr) =>
                       if propEq x xr
-                      then let val (g, dd) = chk l in (g, x :: dd) end
-                      else chk d1
-                  | _ => chk d1)
-            | _ => chk d1)
+                      then let val (g, dd) = chk sys l in (g, x :: dd) end
+                      else chk sys d1
+                  | _ => chk sys d1)
+            | _ => chk sys d1)
       | Cut (a, d1, d2) =>
-          let val (g1, dd1) = chk d1
-              val (g2, dd2) = chk d2
+          let val (g1, dd1) = chk sys d1
+              val (g2, dd2) = chk sys d2
           in
             case removeOne (a, dd1) of
                 NONE => fail "Cut: cut formula not in left premise succedent"
@@ -320,45 +341,67 @@ struct
     (* all ways to pick an ORDERED pair of distinct positions (x, y, rest) *)
     List.concat (map (fn (x, rest) => map (fn (y, rest2) => (x, y, rest2)) (picks rest)) (picks xs))
 
-  fun chkAll d : sequent list =
-    case d of
+  (* conclusions of a left rule: principal added, and (G3ip) contracted *)
+  fun principalsL (x, g) =
+    case removeOne (x, g) of NONE => [x :: g] | SOME g' => [x :: g, x :: g']
+
+  fun sameBag ([], []) = true
+    | sameBag (x :: xs, ys) =
+        (case removeOne (x, ys) of NONE => false | SOME ys' => sameBag (xs, ys'))
+    | sameBag _ = false
+
+  (* keep the first of the readings that are equal as multisets: every rule
+     picks its principal from anywhere, so the others add nothing but work *)
+  fun distinct (readings : sequent list) =
+    List.rev (List.foldl (fn ((g, dd), acc) =>
+        if List.exists (fn (g', dd') => sameBag (g, g') andalso sameBag (dd, dd')) acc
+        then acc else (g, dd) :: acc) [] readings)
+
+  (* for LJ only the readings that keep at most one succedent formula at every
+     node, apart from the G |- a, b premises (`pairAll`) *)
+  fun chkAll sys d : sequent list =
+    List.filter (fn (_, dd) => sys = LK orelse List.length dd <= 1)
+    (distinct (case d of
         Ax a => [([a], [a])]
       | TopR => [([], [L.TrueP])]
       | BotL => [([L.FalseP], [])]
       | NotR d1 =>
           List.concat (map (fn (g, dd) =>
-              map (fn (a, g') => (g', L.Not a :: dd)) (picks g)) (chkAll d1))
+              map (fn (a, g') => (g', L.Not a :: dd)) (picks g)) (chkAll sys d1))
       | NotL d1 =>
           List.concat (map (fn (g, dd) =>
-              map (fn (a, dd') => (L.Not a :: g, dd')) (picks dd)) (chkAll d1))
+              List.concat (map (fn (a, dd') =>
+                  map (fn g' => (g', dd')) (principalsL (L.Not a, g))) (picks dd))) (chkAll sys d1))
       | AndL d1 =>
           List.concat (map (fn (g, dd) =>
-              map (fn (a, b, g') => (L.And (a, b) :: g', dd)) (pairs2 g)) (chkAll d1))
+              map (fn (a, b, g') => (L.And (a, b) :: g', dd)) (pairs2 g)) (chkAll sys d1))
       | OrR d1 =>
           List.concat (map (fn (g, dd) =>
-              map (fn (a, b, dd') => (g, L.Or (a, b) :: dd')) (pairs2 dd)) (chkAll d1))
+              map (fn (a, b, dd') => (g, L.Or (a, b) :: dd')) (pairs2 dd)) (pairAll sys d1))
       | ImpR d1 =>
           List.concat (map (fn (g, dd) =>
               List.concat (map (fn (a, g') =>
-                  map (fn (b, dd') => (g', L.Imp (a, b) :: dd')) (picks dd)) (picks g))) (chkAll d1))
+                  map (fn (b, dd') => (g', L.Imp (a, b) :: dd')) (picks dd)) (picks g))) (chkAll sys d1))
       | AndR (d1, d2) =>
           List.concat (map (fn (g1, dd1) =>
             List.concat (map (fn (g2, dd2) =>
               List.concat (map (fn (a, dd1') =>
                 map (fn (b, dd2') => (mergeZ (g1, g2), L.And (a, b) :: mergeZ (dd1', dd2'))) (picks dd2))
-                (picks dd1))) (chkAll d2))) (chkAll d1))
+                (picks dd1))) (chkAll sys d2))) (chkAll sys d1))
       | OrL (d1, d2) =>
           List.concat (map (fn (g1, dd1) =>
             List.concat (map (fn (g2, dd2) =>
               List.concat (map (fn (a, g1') =>
                 map (fn (b, g2') => (L.Or (a, b) :: mergeZ (g1', g2'), mergeZ (dd1, dd2))) (picks g2))
-                (picks g1))) (chkAll d2))) (chkAll d1))
+                (picks g1))) (chkAll sys d2))) (chkAll sys d1))
       | ImpL (d1, d2) =>
           List.concat (map (fn (g1, dd1) =>
             List.concat (map (fn (g2, dd2) =>
               List.concat (map (fn (a, dd1') =>
-                map (fn (b, g2') => (L.Imp (a, b) :: mergeZ (g1, g2'), mergeZ (dd1', dd2))) (picks g2))
-                (picks dd1))) (chkAll d2))) (chkAll d1))
+                List.concat (map (fn (b, g2') =>
+                    map (fn g' => (g', mergeZ (dd1', dd2)))
+                        (principalsL (L.Imp (a, b), mergeZ (g1, g2')))) (picks g2)))
+                (picks dd1))) (chkAll sys d2))) (chkAll sys d1))
       | IffR (d1, d2) =>
           List.concat (map (fn (g1, dd1) =>
             List.concat (map (fn (g2, dd2) =>
@@ -370,37 +413,45 @@ struct
                         (List.filter (fn (x, _) => propEq x a) (picks dd2)))
                     (List.filter (fn (x, _) => propEq x b) (picks g2))))
                   (picks dd1)))
-                (picks g1))) (chkAll d2))) (chkAll d1))
+                (picks g1))) (chkAll sys d2))) (chkAll sys d1))
       | IffL (d1, d2) =>
           List.concat (map (fn (g1, dd1) =>
             List.concat (map (fn (g2, dd2) =>
               List.concat (map (fn (a, b, g1') =>
                   List.concat (map (fn (a2, dd2') =>
-                    map (fn (b2, dd2'') =>
-                          (L.Iff (a, b) :: mergeZ (g1', g2), mergeZ (dd1, dd2'')))
-                        (List.filter (fn (x, _) => propEq x b) (picks dd2')))
+                    List.concat (map (fn (b2, dd2'') =>
+                          (L.Iff (a, b) :: mergeZ (g1', g2), mergeZ (dd1, dd2''))
+                          :: (if mem (L.Iff (a, b), g2)           (* kept in g2 *)
+                              then [(mergeZ (g2, g1'), mergeZ (dd1, dd2''))] else []))
+                        (List.filter (fn (x, _) => propEq x b) (picks dd2'))))
                     (List.filter (fn (x, _) => propEq x a) (picks dd2))))
-                (pairs2 g1))) (chkAll d2))) (chkAll d1))
+                (pairs2 g1))) (pairAll sys d2))) (chkAll sys d1))
       | WeakL d1 =>
           (case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
-                     SOME base => List.concat (map (fn (g, dd) => [(x :: g, dd), (g @ [x], dd)]) (chkAll base))
-                   | NONE => chkAll d1)
-            | _ => chkAll d1)
+                     SOME base => List.concat (map (fn (g, dd) => [(x :: g, dd), (g @ [x], dd)]) (chkAll sys base))
+                   | NONE => chkAll sys d1)
+            | _ => chkAll sys d1)
       | WeakR d1 =>
           (case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
-                     SOME base => List.concat (map (fn (g, dd) => [(g, x :: dd), (g, dd @ [x])]) (chkAll base))
-                   | NONE => chkAll d1)
-            | _ => chkAll d1)
+                     SOME base => List.concat (map (fn (g, dd) => [(g, x :: dd), (g, dd @ [x])]) (chkAll sys base))
+                   | NONE => chkAll sys d1)
+            | _ => chkAll sys d1)
       | Cut (a, d1, d2) =>
           List.concat (map (fn (g1, dd1) =>
             List.concat (map (fn (g2, dd2) =>
               case (removeOne (a, dd1), removeOne (a, g2)) of
                   (SOME dd1', SOME g2') => [(mergeZ (g1, g2'), mergeZ (dd1', dd2))]
-                | _ => []) (chkAll d2))) (chkAll d1))
+                | _ => []) (chkAll sys d2))) (chkAll sys d1))))
+
+  and pairAll LK d = chkAll LK d
+    | pairAll LJ d =
+        (case rightWeakened d of
+             SOME (x, base) => map (fn (g, dd) => (g, x :: dd)) (chkAll LJ base)
+           | NONE => [])
 
   fun checkSystem (sys, (g, d) : sequent) =
     case sys of
@@ -410,21 +461,26 @@ struct
 
   (* validate LJ discipline at every node *)
   fun chkLJ d : sequent =
-    let val seq = chk d
+    let val seq = chk LJ d
         val () = checkSystem (LJ, seq)
+        (* the G |- a, b premises, which LJ writes as a weakening *)
+        fun chkPair d1 =
+          case rightWeakened d1 of
+              SOME (_, base) => ignore (chkLJ base)
+            | NONE => ignore (chkLJ d1)
         (* also recurse to check premises obey single-conclusion *)
         val () =
           case d of
               NotL d1 => ignore (chkLJ d1)
             | NotR d1 => ignore (chkLJ d1)
             | AndL d1 => ignore (chkLJ d1)
-            | OrR  d1 => ignore (chkLJ d1)
+            | OrR  d1 => chkPair d1
             | ImpR d1 => ignore (chkLJ d1)
             | AndR (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
             | OrL  (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
             | ImpL (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
             | IffR (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | IffL (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
+            | IffL (d1, d2) => (ignore (chkLJ d1); chkPair d2)
             | WeakL d1 =>
                 (case d1 of
                     Cut (x, l, r) =>
@@ -452,8 +508,6 @@ struct
      the (rare, small) full enumeration since their merged context cannot be
      split deterministically. *)
 
-  fun cpretty p = L.pretty (canonProp p)
-
   fun firstSome f [] = NONE
     | firstSome f (x :: xs) =
         (case f x of NONE => firstSome f xs | some => some)
@@ -464,11 +518,7 @@ struct
   fun weakRhead (x, d) = WeakR (Cut (x, d, Ax x))
   fun weakRtail (x, d) = WeakR (Cut (x, Ax x, d))
 
-  fun bagSort xs =
-    let fun ins (x, []) = [x]
-          | ins (x, y :: ys) = if x <= y then x :: y :: ys else y :: ins (x, ys)
-    in List.foldr ins [] xs end
-  fun bagEq (xs, ys) = bagSort (map cpretty xs) = bagSort (map cpretty ys)
+  fun bagEq (xs, ys) = sameBag (map canonProp xs, map canonProp ys)
 
   fun bagRemove (pred, xs) =
     let fun go (_, []) = NONE
@@ -482,48 +532,53 @@ struct
   fun isImp (L.Imp _) = true | isImp _ = false
   fun isIff (L.Iff _) = true | isIff _ = false
 
-  fun recon (d, (tg, td)) =
-    case d of
+  fun recon sys (d, (tg, td)) =
+    (sys = LK orelse List.length td <= 1) andalso
+    (case d of
         Ax a => bagEq ([a], tg) andalso bagEq ([a], td)
       | TopR => bagEq ([], tg) andalso bagEq ([L.TrueP], td)
       | BotL => bagEq ([L.FalseP], tg) andalso bagEq ([], td)
       | NotR d1 =>
-          List.exists (fn (L.Not a, rest) => recon (d1, (a :: tg, rest)) | _ => false)
+          List.exists (fn (L.Not a, rest) => recon sys (d1, (a :: tg, rest)) | _ => false)
             (List.filter (fn (p, _) => isNot p) (picks td))
       | NotL d1 =>
           List.exists (fn (L.Not a, rest) =>
-              recon (d1, (rest, a :: td)) orelse recon (d1, (rest, [a]))
+              recon sys (d1, (rest, a :: td)) orelse recon sys (d1, (rest, [a]))
+              orelse recon sys (d1, (tg, [a]))                 (* principal kept *)
             | _ => false)
             (List.filter (fn (p, _) => isNot p) (picks tg))
       | AndL d1 =>
-          List.exists (fn (L.And (a, b), rest) => recon (d1, (a :: b :: rest, td)) | _ => false)
+          List.exists (fn (L.And (a, b), rest) => recon sys (d1, (a :: b :: rest, td)) | _ => false)
             (List.filter (fn (p, _) => isAnd p) (picks tg))
       | OrR d1 =>
-          List.exists (fn (L.Or (a, b), rest) => recon (d1, (tg, a :: b :: rest)) | _ => false)
+          List.exists (fn (L.Or (a, b), rest) => reconPair sys (d1, tg, (a, b), rest) | _ => false)
             (List.filter (fn (p, _) => isOr p) (picks td))
       | ImpR d1 =>
-          List.exists (fn (L.Imp (a, b), rest) => recon (d1, (a :: tg, b :: rest)) | _ => false)
+          List.exists (fn (L.Imp (a, b), rest) => recon sys (d1, (a :: tg, b :: rest)) | _ => false)
             (List.filter (fn (p, _) => isImp p) (picks td))
       | AndR (d1, d2) =>
           List.exists (fn (L.And (a, b), rest) =>
-              recon (d1, (tg, a :: rest)) andalso recon (d2, (tg, b :: rest)) | _ => false)
+              recon sys (d1, (tg, a :: rest)) andalso recon sys (d2, (tg, b :: rest)) | _ => false)
             (List.filter (fn (p, _) => isAnd p) (picks td))
       | OrL (d1, d2) =>
           List.exists (fn (L.Or (a, b), rest) =>
-              recon (d1, (a :: rest, td)) andalso recon (d2, (b :: rest, td)) | _ => false)
+              recon sys (d1, (a :: rest, td)) andalso recon sys (d2, (b :: rest, td)) | _ => false)
             (List.filter (fn (p, _) => isOr p) (picks tg))
       | ImpL (d1, d2) =>
           List.exists (fn (L.Imp (a, b), rest) =>
-              (recon (d1, (rest, a :: td)) orelse recon (d1, (rest, [a])))
-              andalso recon (d2, (b :: rest, td)) | _ => false)
+              (recon sys (d1, (rest, a :: td)) orelse recon sys (d1, (rest, [a]))
+               orelse recon sys (d1, (tg, [a])))               (* principal kept *)
+              andalso recon sys (d2, (b :: rest, td)) | _ => false)
             (List.filter (fn (p, _) => isImp p) (picks tg))
       | IffR (d1, d2) =>
           List.exists (fn (L.Iff (a, b), rest) =>
-              recon (d1, (a :: tg, b :: rest)) andalso recon (d2, (b :: tg, a :: rest)) | _ => false)
+              recon sys (d1, (a :: tg, b :: rest)) andalso recon sys (d2, (b :: tg, a :: rest)) | _ => false)
             (List.filter (fn (p, _) => isIff p) (picks td))
       | IffL (d1, d2) =>
           List.exists (fn (L.Iff (a, b), rest) =>
-              recon (d1, (a :: b :: rest, td)) andalso recon (d2, (rest, a :: b :: td)) | _ => false)
+              recon sys (d1, (a :: b :: rest, td)) andalso
+              (reconPair sys (d2, rest, (a, b), td)
+               orelse reconPair sys (d2, tg, (a, b), [])) | _ => false)
             (List.filter (fn (p, _) => isIff p) (picks tg))
       | WeakL d1 =>
           (case d1 of
@@ -531,51 +586,32 @@ struct
                 (case weakBase (x, l, r) of
                      SOME base =>
                        (case bagRemove (fn y => propEq y x, tg) of
-                            SOME (_, rest) => recon (base, (rest, td))
+                            SOME (_, rest) => recon sys (base, (rest, td))
                           | NONE => false)
-                   | NONE => recon (d1, (tg, td)))
-            | _ => recon (d1, (tg, td)))
+                   | NONE => recon sys (d1, (tg, td)))
+            | _ => recon sys (d1, (tg, td)))
       | WeakR d1 =>
           (case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
                      SOME base =>
                        (case bagRemove (fn y => propEq y x, td) of
-                            SOME (_, rest) => recon (base, (tg, rest))
+                            SOME (_, rest) => recon sys (base, (tg, rest))
                           | NONE => false)
-                   | NONE => recon (d1, (tg, td)))
-            | _ => recon (d1, (tg, td)))
+                   | NONE => recon sys (d1, (tg, td)))
+            | _ => recon sys (d1, (tg, td)))
       | Cut (a, d1, d2) =>
-          List.exists (fn (g, dd) => bagEq (g, tg) andalso bagEq (dd, td)) (chkAll d)
+          List.exists (fn (g, dd) => bagEq (g, tg) andalso bagEq (dd, td)) (chkAll sys d))
 
-  (* LJ structural check using the tolerant reader: every node must admit a
-     single-conclusion reading. *)
-  fun ljOk d =
-    let val readings = chkAll d
-        val nodeOk = List.exists (fn (_, dd) => List.length dd <= 1) readings
-    in nodeOk andalso
-       (case d of
-            NotL d1 => ljOk d1
-          | NotR d1 => ljOk d1
-          | AndL d1 => ljOk d1
-          | OrR  d1 => ljOk d1
-          | ImpR d1 => ljOk d1
-          | AndR (d1, d2) => ljOk d1 andalso ljOk d2
-          | OrL  (d1, d2) => ljOk d1 andalso ljOk d2
-          | ImpL (d1, d2) => ljOk d1 andalso ljOk d2
-          | IffR (d1, d2) => ljOk d1 andalso ljOk d2
-          | IffL (d1, d2) => ljOk d1 andalso ljOk d2
-          | WeakL d1 =>
-              (case d1 of
-                  Cut (x, l, r) => (case weakBase (x, l, r) of SOME b => ljOk b | NONE => ljOk d1)
-                | _ => ljOk d1)
-          | WeakR d1 =>
-              (case d1 of
-                  Cut (x, l, r) => (case weakBase (x, l, r) of SOME b => ljOk b | NONE => ljOk d1)
-                | _ => ljOk d1)
-          | Cut (_, d1, d2) => ljOk d1 andalso ljOk d2
-          | _ => true)
-    end
+  (* does d reconstruct  tg |- a, b, td ?  In LJ only as a right-weakening of
+     tg |- a  or  tg |- b. *)
+  and reconPair LK (d, tg, (a, b), td) = recon LK (d, (tg, a :: b :: td))
+    | reconPair LJ (d, tg, (a, b), _) =
+        (case rightWeakened d of
+             SOME (x, base) =>
+               (propEq x b andalso recon LJ (base, (tg, [a])))
+               orelse (propEq x a andalso recon LJ (base, (tg, [b])))
+           | NONE => false)
 
   (* canonical end-sequent, tolerant of exchange: every valid reading agrees up
      to multiset equality, so we expose the first nondeterministic reading.  For
@@ -584,22 +620,18 @@ struct
      correct. *)
   fun check sys d =
     let
-      val seq =
-        (chk d)  (* positional reading: correct for head-normal proofs *)
-        handle Invalid _ =>
-          (case chkAll d of
-               r :: _ => r
-             | [] => fail "check: derivation has no valid reading")
-      val () = case sys of
-                   LK => ()
-                 | LJ => if ljOk d then () else fail "LJ: succedent has more than one formula"
-    in canon seq end
+      (* positional reading: correct for head-normal proofs *)
+      val positional = case sys of LK => chk LK | LJ => chkLJ
+    in
+      canon (positional d
+             handle Invalid _ =>
+               (case chkAll sys d of
+                    r :: _ => r
+                  | [] => fail "check: derivation has no valid reading"))
+    end
 
   fun proves sys d seq =
-    (let val (gl, gr) = seq
-         val structurallyOk = recon (d, (gl, gr))
-     in structurallyOk andalso (case sys of LK => true | LJ => ljOk d) end)
-    handle Invalid _ => false
+    recon sys (d, seq) handle Invalid _ => false
 
   fun isCutFree d =
     case d of
@@ -711,11 +743,11 @@ struct
         | NONE => NONE)
 
   (* accept a candidate proof only if the independent checker reconstructs it to
-     EXACTLY the current goal (g,d) for this system; otherwise reject. *)
-  fun accept sys (g, d) cand =
-    if proves sys cand (g, d) then SOME cand else NONE
+     EXACTLY the current goal (g,d); otherwise reject. *)
+  fun accept (g, d) cand =
+    if proves LK cand (g, d) then SOME cand else NONE
 
-  (* Head-directed search.  Each `check` rule places the formula it introduces at
+  (* Head-directed LK search.  Each `check` rule places the formula it introduces at
      the HEAD of the relevant conclusion zone, so we keep the proof in
      head-normal form: we only ever decompose the formula currently at the head
      of a zone.  That way the conclusion head produced by a child rule is exactly
@@ -723,23 +755,23 @@ struct
      the intended sequent.  We try (in order) the antecedent head, then the
      succedent head; atomic heads that cannot drive a rule are rotated to the
      back so the next compound surfaces, with a bounded number of rotations. *)
-  fun search sys fuel (g, d) : deriv option =
+  fun search fuel (g, d) : deriv option =
     if fuel <= 0 then NONE
     else
       case closeAxiom (g, d) of
-          SOME pf => if proves sys pf (g, d) then SOME pf
-                     else stepRules sys fuel (g, d)
-        | NONE => stepRules sys fuel (g, d)
+          SOME pf => if proves LK pf (g, d) then SOME pf
+                     else stepRules fuel (g, d)
+        | NONE => stepRules fuel (g, d)
 
   (* try every antecedent formula as the head, then every succedent formula. *)
-  and stepRules sys fuel (g, d) =
-      case tryLeftAt sys fuel (g, d) [] g of
+  and stepRules fuel (g, d) =
+      case tryLeftAt fuel (g, d) [] g of
           SOME pf => SOME pf
-        | NONE => tryRightAt sys fuel (g, d) [] d
+        | NONE => tryRightAt fuel (g, d) [] d
 
   (* focus on antecedent formula f (with the rest = before@after, f restored to
      head of the zone we pass down so check reads it). *)
-  and tryLeftAt sys fuel (g, d) bef aft =
+  and tryLeftAt fuel (g, d) bef aft =
       case aft of
           [] => NONE
         | f :: fs =>
@@ -747,39 +779,37 @@ struct
                 val here =
                   case f of
                       L.And (a, b) =>
-                        (case search sys (fuel - 1) (a :: b :: rest, d) of
-                            SOME pf => accept sys (g, d) (AndL pf) | NONE => NONE)
+                        (case search (fuel - 1) (a :: b :: rest, d) of
+                            SOME pf => accept (g, d) (AndL pf) | NONE => NONE)
                     | L.Not a =>
-                        let val pd = case sys of LJ => [a] | LK => a :: d in
-                        (case search sys (fuel - 1) (rest, pd) of
-                            SOME pf => accept sys (g, d) (NotL pf) | NONE => NONE) end
+                        (case search (fuel - 1) (rest, a :: d) of
+                            SOME pf => accept (g, d) (NotL pf) | NONE => NONE)
                     | L.Or (a, b) =>
-                        (case search sys (fuel - 1) (a :: rest, d) of
+                        (case search (fuel - 1) (a :: rest, d) of
                             SOME p1 =>
-                              (case search sys (fuel - 1) (b :: rest, d) of
-                                  SOME p2 => accept sys (g, d) (OrL (p1, p2)) | NONE => NONE)
+                              (case search (fuel - 1) (b :: rest, d) of
+                                  SOME p2 => accept (g, d) (OrL (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | L.Imp (a, b) =>
-                        let val pd = case sys of LJ => [a] | LK => a :: d in
-                        (case search sys (fuel - 1) (rest, pd) of
+                        (case search (fuel - 1) (rest, a :: d) of
                             SOME p1 =>
-                              (case search sys (fuel - 1) (b :: rest, d) of
-                                  SOME p2 => accept sys (g, d) (ImpL (p1, p2)) | NONE => NONE)
-                          | NONE => NONE) end
+                              (case search (fuel - 1) (b :: rest, d) of
+                                  SOME p2 => accept (g, d) (ImpL (p1, p2)) | NONE => NONE)
+                          | NONE => NONE)
                     | L.Iff (a, b) =>
-                        (case search sys (fuel - 1) (a :: b :: rest, d) of
+                        (case search (fuel - 1) (a :: b :: rest, d) of
                             SOME p1 =>
-                              (case search sys (fuel - 1) (rest, a :: b :: d) of
-                                  SOME p2 => accept sys (g, d) (IffL (p1, p2)) | NONE => NONE)
+                              (case search (fuel - 1) (rest, a :: b :: d) of
+                                  SOME p2 => accept (g, d) (IffL (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | _ => NONE
             in
               case here of
                   SOME r => SOME r
-                | NONE => tryLeftAt sys fuel (g, d) (bef @ [f]) fs
+                | NONE => tryLeftAt fuel (g, d) (bef @ [f]) fs
             end
 
-  and tryRightAt sys fuel (g, d) bef aft =
+  and tryRightAt fuel (g, d) bef aft =
       case aft of
           [] => NONE
         | f :: fs =>
@@ -787,32 +817,153 @@ struct
                 val here =
                   case f of
                       L.Or (a, b) =>
-                        (case search sys (fuel - 1) (g, a :: b :: rest) of
-                            SOME pf => accept sys (g, d) (OrR pf) | NONE => NONE)
+                        (case search (fuel - 1) (g, a :: b :: rest) of
+                            SOME pf => accept (g, d) (OrR pf) | NONE => NONE)
                     | L.Imp (a, b) =>
-                        (case search sys (fuel - 1) (a :: g, b :: rest) of
-                            SOME pf => accept sys (g, d) (ImpR pf) | NONE => NONE)
+                        (case search (fuel - 1) (a :: g, b :: rest) of
+                            SOME pf => accept (g, d) (ImpR pf) | NONE => NONE)
                     | L.Not a =>
-                        (case search sys (fuel - 1) (a :: g, rest) of
-                            SOME pf => accept sys (g, d) (NotR pf) | NONE => NONE)
+                        (case search (fuel - 1) (a :: g, rest) of
+                            SOME pf => accept (g, d) (NotR pf) | NONE => NONE)
                     | L.And (a, b) =>
-                        (case search sys (fuel - 1) (g, a :: rest) of
+                        (case search (fuel - 1) (g, a :: rest) of
                             SOME p1 =>
-                              (case search sys (fuel - 1) (g, b :: rest) of
-                                  SOME p2 => accept sys (g, d) (AndR (p1, p2)) | NONE => NONE)
+                              (case search (fuel - 1) (g, b :: rest) of
+                                  SOME p2 => accept (g, d) (AndR (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | L.Iff (a, b) =>
-                        (case search sys (fuel - 1) (a :: g, b :: rest) of
+                        (case search (fuel - 1) (a :: g, b :: rest) of
                             SOME p1 =>
-                              (case search sys (fuel - 1) (b :: g, a :: rest) of
-                                  SOME p2 => accept sys (g, d) (IffR (p1, p2)) | NONE => NONE)
+                              (case search (fuel - 1) (b :: g, a :: rest) of
+                                  SOME p2 => accept (g, d) (IffR (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | _ => NONE
             in
               case here of
                   SOME r => SOME r
-                | NONE => tryRightAt sys fuel (g, d) (bef @ [f]) fs
+                | NONE => tryRightAt fuel (g, d) (bef @ [f]) fs
             end
+
+  (* Is (g, d) intuitionistically valid?  Dyckhoff's contraction-free calculus
+     (G4ip), with ~a read as a -> 0 and a <-> b as (a -> b) & (b -> a).  It
+     terminates without loop checking but its rules are not those of `deriv`,
+     so it yields a verdict only. *)
+  fun intuitionistic (g, d) =
+    let
+      fun norm f =
+        case f of
+            L.Not a => L.Imp (norm a, L.FalseP)
+          | L.And (a, b) => L.And (norm a, norm b)
+          | L.Or (a, b) => L.Or (norm a, norm b)
+          | L.Imp (a, b) => L.Imp (norm a, norm b)
+          | L.Iff (a, b) =>
+              let val (a, b) = (norm a, norm b)
+              in L.And (L.Imp (a, b), L.Imp (b, a)) end
+          | _ => f
+      fun invertible g f =
+        case f of
+            L.And _ => true
+          | L.Or _ => true
+          | L.Imp (L.Imp _, _) => false
+          | L.Imp (L.Var v, _) => mem (L.Var v, g)
+          | L.Imp _ => true
+          | _ => false
+      fun valid (g, c) =
+        mem (L.FalseP, g) orelse propEq c L.TrueP orelse mem (c, g) orelse
+        (case bagRemove (invertible g, g) of
+             SOME (L.And (a, b), r) => valid (a :: b :: r, c)
+           | SOME (L.Or (a, b), r) => valid (a :: r, c) andalso valid (b :: r, c)
+           | SOME (L.Imp (L.And (a, b), e), r) =>
+               valid (L.Imp (a, L.Imp (b, e)) :: r, c)
+           | SOME (L.Imp (L.Or (a, b), e), r) =>
+               valid (L.Imp (a, e) :: L.Imp (b, e) :: r, c)
+           | SOME (L.Imp (L.FalseP, _), r) => valid (r, c)
+           | SOME (L.Imp (_, e), r) => valid (e :: r, c)    (* a is 1, or in g *)
+           | _ =>
+               (case c of
+                    L.And (a, b) => valid (g, a) andalso valid (g, b)
+                  | L.Imp (a, b) => valid (a :: g, b)
+                  | L.Or (a, b) => valid (g, a) orelse valid (g, b) orelse nested (g, c)
+                  | _ => nested (g, c)))
+      and nested (g, c) =
+        List.exists (fn (L.Imp (L.Imp (a, b), e), r) =>
+                          valid (L.Imp (b, e) :: r, L.Imp (a, b)) andalso valid (e :: r, c)
+                      | _ => false) (picks g)
+    in
+      valid (map norm g, case d of [c] => norm c | _ => L.FalseP)
+    end
+
+  (* LJ search, in the G3ip calculus.  The invertible rules come first and need
+     no backtracking.  Once none applies, the remaining rules are tried in turn:
+     OrR on either disjunct, then NotL / ImpL / IffL on each antecedent formula,
+     KEEPING that formula in the left premise because a hypothesis may be needed
+     more than once.  Keeping it means a branch can revisit a sequent, so a goal
+     that equals (as a pair of sets) one of the non-invertible goals `hist` below
+     it is abandoned; a shortest proof never repeats a sequent, and there are
+     finitely many over the subformulas of the goal, so this is complete and
+     terminates.  `intuitionistic` only prunes: it answers without building a
+     derivation, so hopeless left premises are not searched. *)
+  fun searchLJ hist (g, d) : deriv option =
+    case closeAxiom (g, d) of
+        SOME pf => SOME pf
+      | NONE =>
+          (case bagRemove (fn f => isAnd f orelse isOr f, g) of
+               SOME (L.And (a, b), rest) =>
+                 Option.map AndL (searchLJ hist (a :: b :: rest, d))
+             | SOME (L.Or (a, b), rest) =>
+                 both OrL (hist, (a :: rest, d), (b :: rest, d))
+             | _ =>
+                 (case d of
+                      [L.Imp (a, b)] => Option.map ImpR (searchLJ hist (a :: g, [b]))
+                    | [L.Not a] => Option.map NotR (searchLJ hist (a :: g, []))
+                    | [L.And (a, b)] => both AndR (hist, (g, [a]), (g, [b]))
+                    | [L.Iff (a, b)] => both IffR (hist, (a :: g, [b]), (b :: g, [a]))
+                    | _ => if List.exists (sameSets (g, d)) hist then NONE
+                           else branchLJ ((g, d) :: hist) (g, d)))
+
+  and both rule (hist, s1, s2) =
+    case searchLJ hist s1 of
+        NONE => NONE
+      | SOME p1 => Option.map (fn p2 => rule (p1, p2)) (searchLJ hist s2)
+
+  and branchLJ hist (g, d) =
+    let
+      fun sub a = if intuitionistic (g, [a]) then searchLJ hist (g, [a]) else NONE
+      (* g |- a, b  from  g |- a  or  g |- b *)
+      fun either (a, b) =
+        case sub a of
+            SOME pf => SOME (weakRtail (b, pf))
+          | NONE => Option.map (fn pf => weakRhead (a, pf)) (sub b)
+      fun left (f, rest) =
+        case f of
+            L.Not a =>
+              Option.map (fn pf => List.foldl weakRhead (NotL pf) d)
+                         (sub a)
+          | L.Imp (a, b) =>
+              if mem (b, rest) then NONE                     (* adds nothing *)
+              else (case sub a of
+                        NONE => NONE
+                      | SOME p1 => Option.map (fn p2 => ImpL (p1, p2))
+                                              (searchLJ hist (b :: rest, d)))
+          | L.Iff (a, b) =>
+              if mem (a, rest) andalso mem (b, rest) then NONE
+              else
+              (case either (a, b) of
+                   NONE => NONE
+                 | SOME p2 => Option.map (fn p1 => IffL (p1, p2))
+                                         (searchLJ hist (a :: b :: rest, d)))
+          | _ => NONE
+      val right =
+        case d of
+            [L.Or (a, b)] => Option.map OrR (either (a, b))
+          | _ => NONE
+    in
+      case right of SOME pf => SOME pf | NONE => firstSome left (picks g)
+    end
+
+  and sameSets (g1, d1) (g2, d2) =
+    let fun sub (xs, ys) = List.all (fn x => mem (x, ys)) xs
+    in sub (d1, d2) andalso sub (d2, d1) andalso sub (g1, g2) andalso sub (g2, g1) end
 
   fun proveFuel (g, d) =
     (* generous fuel proportional to total connective count *)
@@ -829,11 +980,11 @@ struct
 
   fun prove sys seq =
     let val (g, d) = seq
-        val fuel = proveFuel (g, d)
         val candidate =
           case sys of
-              LK => search LK fuel (g, d)
-            | LJ => search LJ fuel (g, d)
+              LK => search (proveFuel (g, d)) (g, d)
+            | LJ => if List.length d <= 1 andalso intuitionistic (g, d)
+                    then searchLJ [] (g, d) else NONE
     in
       case candidate of
           NONE => NONE
@@ -933,7 +1084,7 @@ struct
           val () = tick ()
           (* the cut's end-sequent, for the fallback and for verification *)
           val endSeq =
-            (chk (Cut (a, d1, d2)))
+            (chk sys (Cut (a, d1, d2)))
             handle Invalid _ => fail "cutElim: internal cut does not check"
         in
           (* (a) axiom cuts *)
@@ -981,8 +1132,11 @@ struct
 
       and fallback (a, d1, d2, endSeq) = reprove sys endSeq
 
-      val result = elim d
+      (* check first: an input that does not check is reported as such.  `elim`
+         reads the inner cuts positionally, which can fail on premises `check`
+         accepts in another order; then the end-sequent is proved afresh. *)
       val want = check sys d
+      val result = elim d handle Invalid _ => reprove sys want
     in
       if isCutFree result andalso proves sys result want
       then result

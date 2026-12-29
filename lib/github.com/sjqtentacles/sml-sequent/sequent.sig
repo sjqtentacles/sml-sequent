@@ -4,9 +4,9 @@
    propositional formula type from the vendored sml-logic library, in pure
    Standard ML, with:
 
-     - a backward PROOF SEARCH that builds derivations (a contraction-free
-       calculus so search terminates without loop checking — G3cp-style for LK
-       and G4ip / Dyckhoff for LJ);
+     - a backward PROOF SEARCH that builds derivations (G3cp-style and
+       contraction-free for LK; G3ip with a loop check for LJ, pruned by a
+       G4ip / Dyckhoff decision procedure);
      - an independent DERIVATION CHECKER that validates every rule application
        and returns the proved end-sequent (so search and checking are two
        separate trusted paths);
@@ -21,7 +21,10 @@
        Gamma |- Delta        (Gamma the assumptions, Delta the alternatives)
 
    For LJ the succedent is restricted to at most one formula by the rules
-   (the checker enforces it).
+   (the checker enforces it).  The LJ right-disjunction rules are written
+   OrR (WeakR (Cut (b, Ax b, d))) for d : G |- a, and
+   OrR (WeakR (Cut (a, d, Ax a))) for d : G |- b; the second premise of IffL
+   takes the same form.
 
    DETERMINISM
    -----------

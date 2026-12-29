@@ -178,14 +178,17 @@ is reconstructed from the leaves:
   connective commutativity. This tolerates the non-head-normal shapes that
   backward search naturally produces.
 
-**Termination.** Search uses contraction-free calculi (G3cp-style for LK,
-G4ip / Dyckhoff-style for LJ) and a formula-size bound, so it terminates
-without loop checking. `cutElim` recurses on cut rank / degree and always
+**Termination.** LK search uses a contraction-free, G3cp-style calculus and a
+formula-size bound. LJ search uses G3ip, where a hypothesis can be used more
+than once, with a loop check on the current branch; a G4ip (Dyckhoff) decision
+procedure prunes subgoals that have no proof. `cutElim` recurses on cut rank / degree and always
 returns a cut-free derivation.
 
 **Structural rules.** `WeakL` / `WeakR` carry no formula in the datatype, so an
 added formula `X` is recorded with a small `Cut`-with-`Ax` encoding that the
 checker, `isCutFree`, and `cutElim` all recognise as admissible weakening.
+In LJ, `OrR` over a premise weakened this way is the rule that proves `a | b`
+from a proof of just `a` or just `b` (likewise the second premise of `IffL`).
 
 ## Build & test
 
@@ -224,14 +227,14 @@ examples/
   demo.sml       LK/LJ theorems, checking, cut elimination, cross-validation
   main.sml / sources.mlb
 test/
-  harness.sml / test.sml                  84 reference checks
+  harness.sml / test.sml                  150 reference checks
   entry.sml / main.sml
 tools/polybuild                           Poly/ML build wrapper
 ```
 
 ## Tests
 
-84 deterministic checks covering: `sequentToString` / `propEq`; the checker on
+150 deterministic checks covering: `sequentToString` / `propEq`; the checker on
 axioms, constants, and unary/binary rules; rejection of malformed derivations;
 LK proof search on classical tautologies (`p | !p`, Peirce's law, double-
 negation elimination, De Morgan, the **S** combinator) with an
