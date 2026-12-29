@@ -348,6 +348,63 @@ structure Tests = struct
     val () = ljCut "LJ cut on a biconditional"
       (S.Cut (L.Iff (p, q), valOf (S.prove S.LJ ([L.Iff (q, p)], [L.Iff (p, q)])),
                             valOf (S.prove S.LJ ([L.Iff (p, q), p], [q]))))
+
+    val () = section "check returns the goal that was proved"
+    (* `check` could rebuild another sequent from the proof, with the operands of
+       a connective exchanged or formulas swapped between them. *)
+    fun checksTo name (g, d) =
+      List.app
+        (fn (sys, tag) =>
+           case S.prove sys (g, d) of
+               NONE => check (tag ^ name ^ ": provable") (sys = S.LJ)
+             | SOME pf =>
+                 check (tag ^ name)
+                   (seqEq (S.check sys pf) (g, d) andalso S.isCutFree pf
+                    andalso S.proves sys pf (g, d)
+                    andalso seqEq (S.check sys (S.cutElim sys pf)) (g, d)))
+        [(S.LK, "LK "), (S.LJ, "LJ ")]
+    val () = List.app
+      (fn s => let val phi = parse s
+               in if L.isTautology phi then checksTo ("|- " ^ s) ([], [phi]) else () end)
+      (corpus @ [ "p | (p -> q)", "~q -> (q <-> q)", "p | q -> p | q", "p & q -> p & q"
+                , "(p & q) & r -> p & (q & r)", "(p | q) | r -> p | (q | r)"
+                , "~(p | q) -> ~p & ~q", "(p <-> q) -> (p -> q) & (q -> p)" ])
+    val () = checksTo "q, p & r, q | r |- r & p, q" ([q, conj p r, disj q r], [conj r p, q])
+    val () = checksTo "repeated formulas"
+      ([p, conj q r, p, conj q r, imp p q], [conj q p])
+    val () = checksTo "p, q -> r, r | q |- r" ([p, imp q r, disj r q], [r])
+    (* a rule applied to a searched proof reads the formulas in the goal's order *)
+    val () = check "OrR over a proof of |- p, p -> q"
+      (seqEq (S.check S.LK (S.OrR (valOf (S.prove S.LK ([], [p, imp p q])))))
+             ([], [disj p (imp p q)]))
+    val () = check "AndL over a proof of p, q -> r, q |- r & p"
+      (seqEq (S.check S.LJ (S.AndL (valOf (S.prove S.LJ ([p, imp q r, q], [conj r p])))))
+             ([conj p (imp q r), q], [conj r p]))
+
+    val () = section "check: exchange"
+    fun exchL (x, d) = S.WeakL (S.Cut (x, S.WeakL (S.Ax x), d))
+    fun exchR (x, d) = S.WeakR (S.Cut (x, d, S.WeakR (S.Ax x)))
+    fun weakLt (x, d) = S.WeakL (S.Cut (x, d, S.Ax x))    (* x at the end *)
+    val pq = weakLt (q, S.Ax p)                           (* p, q |- p *)
+    val () = check "AndL without it"
+      (seqEq (S.check S.LJ (S.AndL pq)) ([conj p q], [p]))
+    val () = check "AndL after moving q to the head"
+      (seqEq (S.check S.LJ (S.AndL (exchL (q, pq)))) ([conj q p], [p]))
+    val () = check "OrR after moving A to the head"
+      (seqEq (S.check S.LK (S.OrR (exchR (A, S.NotR (S.Ax A))))) ([], [disj A (nt A)]))
+    val () = check "it is not a cut" (S.isCutFree (exchL (q, pq)))
+    val () = checkRaises "the formula must be there"
+      (fn () => S.check S.LK (exchL (r, pq)))
+    val () = checkBool "proves: the formula must be there"
+      (false, S.proves S.LK (exchL (r, pq)) ([p, q], [p]))
+
+    val () = section "cutElim past its step cap"
+    fun chain (0, d) = d
+      | chain (n, d) = chain (n - 1, S.Cut (A, S.Ax A, d))
+    val () = check "100001 cuts"
+      (let val d = S.cutElim S.LK (chain (100001, S.Ax A))
+       in S.isCutFree d andalso seqEq (S.check S.LK d) ([A], [A]) end
+       handle _ => false)
   in
     Harness.run ()
   end

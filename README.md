@@ -171,12 +171,12 @@ is reconstructed from the leaves:
 
 - a **positional** checker backs `check` — each rule's principal formula sits
   at the head of the relevant zone, and reconstruction is total and correct for
-  the head-normal derivations you build by hand;
-- a **goal-directed** checker backs `proves` (and so `prove`'s self-check, and
-  `cutElim`): given a *target* sequent it verifies top-down, placing the
+  the head-normal derivations you build by hand, and for every derivation that
+  `prove` or `cutElim` returns, so `check` gives back exactly the goal;
+- a **goal-directed** checker backs `proves`: given a *target* sequent it verifies top-down, placing the
   principal anywhere in its zone and matching contexts as **multisets** up to
-  connective commutativity. This tolerates the non-head-normal shapes that
-  backward search naturally produces.
+  connective commutativity. This tolerates derivations that are not
+  head-normal.
 
 **Termination.** LK search uses a contraction-free, G3cp-style calculus and a
 formula-size bound. LJ search uses G3ip, where a hypothesis can be used more
@@ -189,6 +189,9 @@ added formula `X` is recorded with a small `Cut`-with-`Ax` encoding that the
 checker, `isCutFree`, and `cutElim` all recognise as admissible weakening.
 In LJ, `OrR` over a premise weakened this way is the rule that proves `a | b`
 from a proof of just `a` or just `b` (likewise the second premise of `IffL`).
+Exchange has a similar encoding, `WeakL (Cut (X, WeakL (Ax X), d))` on the left
+and `WeakR (Cut (X, d, WeakR (Ax X)))` on the right, which moves `X` to the head
+of its zone, where the next rule reads it. `prove` inserts it where needed.
 
 ## Build & test
 
@@ -227,14 +230,14 @@ examples/
   demo.sml       LK/LJ theorems, checking, cut elimination, cross-validation
   main.sml / sources.mlb
 test/
-  harness.sml / test.sml                  150 reference checks
+  harness.sml / test.sml                  205 reference checks
   entry.sml / main.sml
 tools/polybuild                           Poly/ML build wrapper
 ```
 
 ## Tests
 
-150 deterministic checks covering: `sequentToString` / `propEq`; the checker on
+205 deterministic checks covering: `sequentToString` / `propEq`; the checker on
 axioms, constants, and unary/binary rules; rejection of malformed derivations;
 LK proof search on classical tautologies (`p | !p`, Peirce's law, double-
 negation elimination, De Morgan, the **S** combinator) with an
