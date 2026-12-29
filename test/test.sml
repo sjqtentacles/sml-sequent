@@ -405,6 +405,23 @@ structure Tests = struct
       (let val d = S.cutElim S.LK (chain (100001, S.Ax A))
        in S.isCutFree d andalso seqEq (S.check S.LK d) ([A], [A]) end
        handle _ => false)
+
+    val () = section "LJ proofs with many exchanges"
+    (* the check of such a proof used to read every subproof again at every node *)
+    val atoms = List.tabulate (120, fn i => L.Var ("a" ^ Int.toString i))
+    fun conjs [a] = a
+      | conjs (a :: rest) = conj a (conjs rest)
+      | conjs [] = L.TrueP
+    val () = checksTo "a conjunction of 120 atoms, reversed"
+      ([conjs atoms], [conjs (List.rev atoms)])
+    val () = checksTo "a chain of 60 implications"
+      (List.take (atoms, 1) @ ListPair.map (fn (a, b) => imp a b)
+         (List.take (atoms, 60), List.drop (atoms, 1)),
+       [List.nth (atoms, 60)])
+    (* the one-formula rule holds at every node, not only at the end *)
+    val () = checkRaises "two succedent formulas inside an LJ proof"
+      (fn () => S.check S.LJ
+         (S.NotL (S.OrR (S.WeakR (S.Cut (q, S.WeakR (S.Cut (p, S.NotR (S.Ax r), S.Ax p)), S.Ax q))))))
   in
     Harness.run ()
   end

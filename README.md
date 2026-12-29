@@ -230,14 +230,14 @@ examples/
   demo.sml       LK/LJ theorems, checking, cut elimination, cross-validation
   main.sml / sources.mlb
 test/
-  harness.sml / test.sml                  205 reference checks
+  harness.sml / test.sml                  210 reference checks
   entry.sml / main.sml
 tools/polybuild                           Poly/ML build wrapper
 ```
 
 ## Tests
 
-205 deterministic checks covering: `sequentToString` / `propEq`; the checker on
+210 deterministic checks covering: `sequentToString` / `propEq`; the checker on
 axioms, constants, and unary/binary rules; rejection of malformed derivations;
 LK proof search on classical tautologies (`p | !p`, Peirce's law, double-
 negation elimination, De Morgan, the **S** combinator) with an

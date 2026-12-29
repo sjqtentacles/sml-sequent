@@ -251,8 +251,24 @@ struct
 
   fun fail msg = raise Invalid msg
 
-  (* compute the RAW (un-canonicalised) end-sequent of d, validating each rule. *)
-  fun chk sys d : sequent =
+  (* compute the RAW (un-canonicalised) end-sequent of d, validating each rule.
+     `chkNode true` also fails on a node with more than one succedent formula,
+     the LJ discipline; `chkRule` leaves out that test for d itself. *)
+  fun chkNode single sys d : sequent =
+    let val seq = chkRule single sys d
+    in
+      if single andalso List.length (#2 seq) > 1
+      then fail "LJ: succedent has more than one formula"
+      else seq
+    end
+
+  (* a premise  G |- a, b, which LJ writes as a weakening of a one-formula proof *)
+  and chkPair single sys d =
+    if Option.isSome (rightWeakened d) then chkRule single sys d
+    else chkNode single sys d
+
+  and chkRule single sys d : sequent =
+    let val chk = chkNode single in
     case d of
         Ax a => ([a], [a])
       | TopR => ([], [L.TrueP])
@@ -275,7 +291,7 @@ struct
                 (mergeZ (g1, g2), L.And (a, b) :: mergeZ (dd1, dd2))
             | _ => fail "AndR: each premise needs a succedent formula")
       | OrR d1 =>
-          (case chk sys d1 of
+          (case chkPair single sys d1 of
               (g, a :: b :: dd) => (g, L.Or (a, b) :: dd)
             | _ => fail "OrR: premise needs two succedent formulas")
       | OrL (d1, d2) =>
@@ -300,7 +316,7 @@ struct
                 else fail "IffR: premise formulas do not align"
             | _ => fail "IffR: premise shapes wrong")
       | IffL (d1, d2) =>
-          (case (chk sys d1, chk sys d2) of
+          (case (chk sys d1, chkPair single sys d2) of
               ((a :: b :: g1, dd1), (g2, a' :: b' :: dd2)) =>
                 if propEq a a' andalso propEq b b'
                 then (principalL sys (L.Iff (a, b),
@@ -375,6 +391,9 @@ struct
                     NONE => fail "Cut: cut formula not in right premise antecedent"
                   | SOME g2' => (mergeZ (g1, g2'), mergeZ (dd1', dd2)))
           end
+    end
+
+  fun chk sys d = chkNode false sys d
 
   (* ---- tolerant multi-reading checker -----------------------------------
      `chk` above fixes the principal formula at the HEAD of each premise zone.
@@ -514,58 +533,6 @@ struct
              SOME (x, base) => map (fn (g, dd) => (g, x :: dd)) (chkAll LJ base)
            | NONE => [])
 
-  fun checkSystem (sys, (g, d) : sequent) =
-    case sys of
-        LK => ()
-      | LJ => if List.length d <= 1 then ()
-              else fail "LJ: succedent has more than one formula"
-
-  (* validate LJ discipline at every node *)
-  fun chkLJ d : sequent =
-    let val seq = chk LJ d
-        val () = checkSystem (LJ, seq)
-        (* the G |- a, b premises, which LJ writes as a weakening *)
-        fun chkPair d1 =
-          case rightWeakened d1 of
-              SOME (_, base) => ignore (chkLJ base)
-            | NONE => ignore (chkLJ d1)
-        (* also recurse to check premises obey single-conclusion *)
-        val () =
-          case d of
-              NotL d1 => ignore (chkLJ d1)
-            | NotR d1 => ignore (chkLJ d1)
-            | AndL d1 => ignore (chkLJ d1)
-            | OrR  d1 => chkPair d1
-            | ImpR d1 => ignore (chkLJ d1)
-            | AndR (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | OrL  (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | ImpL (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | IffR (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | IffL (d1, d2) => (ignore (chkLJ d1); chkPair d2)
-            | WeakL d1 =>
-                (case exchangedL d1 of
-                    SOME (_, base) => ignore (chkLJ base)
-                  | NONE =>
-                 case d1 of
-                    Cut (x, l, r) =>
-                      (case weakBase (x, l, r) of
-                           SOME base => ignore (chkLJ base)
-                         | NONE => ignore (chkLJ d1))
-                  | _ => ignore (chkLJ d1))
-            | WeakR d1 =>
-                (case exchangedR d1 of
-                    SOME (_, base) => ignore (chkLJ base)
-                  | NONE =>
-                 case d1 of
-                    Cut (x, l, r) =>
-                      (case weakBase (x, l, r) of
-                           SOME base => ignore (chkLJ base)
-                         | NONE => ignore (chkLJ d1))
-                  | _ => ignore (chkLJ d1))
-            | Cut (_, d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | _ => ()
-    in seq end
-
   (* ---- goal-directed checker --------------------------------------------
      Rather than enumerate every reading (exponential), check top-down whether a
      derivation reconstructs a GIVEN target sequent.  The outermost rule fixes
@@ -689,8 +656,7 @@ struct
            | NONE => false)
 
   (* the positional reading, with the LJ discipline checked for LJ *)
-  fun positional LK d = chk LK d
-    | positional LJ d = chkLJ d
+  fun positional sys d = chkNode (sys = LJ) sys d
 
   (* canonical end-sequent.  It is the positional reading whenever there is one,
      and for a proof from `prove` or `cutElim` that is its goal.  A hand-built
