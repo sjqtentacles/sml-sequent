@@ -255,6 +255,99 @@ structure Tests = struct
       (fn s => checkBool ("isThm LK = isTautology " ^ s)
                  (L.isTautology (parse s), S.isThm S.LK (parse s)))
       corpus
+
+    (* ----------------------------------------------------- regressions *)
+    val () = section "formulas that only print alike are different"
+    val () = checkBool "propEq (atom 0) FalseP"   (false, S.propEq (V "0") L.FalseP)
+    val () = checkBool "propEq (atom p&q) (p & q)" (false, S.propEq (V "p & q") (conj p q))
+    val () = checkBool "LK atom 0 |-"             (false, S.provable S.LK ([V "0"], []))
+    val () = checkBool "LK |- atom 1"             (false, S.isThm S.LK (V "1"))
+    val () = checkBool "LJ |- atom 1"             (false, S.isThm S.LJ (V "1"))
+    val () = checkBool "LK 0 |-"                  (true, S.provable S.LK ([L.FalseP], []))
+    val () = checkBool "LK atom 0 |- atom 0"      (true, S.provable S.LK ([V "0"], [V "0"]))
+    val () = checkBool "proves: Ax (atom 1) is not Ax 1"
+      (false, S.proves S.LK (S.Ax (V "1")) ([L.TrueP], [L.TrueP]))
+
+    val () = section "cutElim where only a non-positional reading checks"
+    (* `elim` could not read the inner cut positionally and raised. *)
+    val f = disj p (imp p q)
+    val fCut = S.Cut (f, valOf (S.prove S.LK ([], [f])), S.Ax f)
+    val () = check "the cut checks" (seqEq (S.check S.LK fCut) ([], [f]))
+    val () = check "cutElim gives a cut-free proof of the same sequent"
+      (let val d = S.cutElim S.LK fCut
+       in S.isCutFree d andalso S.proves S.LK d ([], [f]) end)
+    val () = checkRaises "cutElim still rejects a derivation that does not check"
+      (fn () => S.cutElim S.LK (S.Cut (A, S.Ax B, S.Ax A)))
+
+    val () = section "LJ is complete"
+    fun ljSeq name (g, d) expected =
+      let val s = (map parse g, map parse d)
+      in case S.prove S.LJ s of
+             NONE => checkBool name (expected, false)
+           | SOME pf =>
+               ( checkBool name (expected, true)
+               ; check (name ^ ": cut-free, and proves the goal in LJ and LK")
+                   (S.isCutFree pf andalso S.proves S.LJ pf s
+                    andalso S.proves S.LK pf s) )
+      end
+    (* NotL with a goal formula weakened in *)
+    val () = ljSeq "LJ |- ~p -> p -> q" ([], ["~p -> p -> q"]) true
+    val () = ljSeq "LJ p, ~p |- q & r"  (["p", "~p"], ["q & r"]) true
+    (* disjunction on the right *)
+    val () = ljSeq "LJ |- p -> p | q"   ([], ["p -> p | q"]) true
+    val () = ljSeq "LJ |- q -> p | q"   ([], ["q -> p | q"]) true
+    val () = ljSeq "LJ p | q |- q | p"  (["p | q"], ["q | p"]) true
+    val () = ljSeq "LJ p |- q | r"      (["p"], ["q | r"]) false
+    val () = ljSeq "LJ ~p | ~q |- ~(p & q)" (["~p | ~q"], ["~(p & q)"]) true
+    val () = ljSeq "LJ ~(p & q) |- ~p | ~q" (["~(p & q)"], ["~p | ~q"]) false
+    (* biconditional on the left *)
+    val () = ljSeq "LJ p <-> q, p |- q" (["p <-> q", "p"], ["q"]) true
+    val () = ljSeq "LJ p <-> q, q |- p" (["p <-> q", "q"], ["p"]) true
+    val () = ljSeq "LJ |- (p <-> q) -> (q <-> p)" ([], ["(p <-> q) -> (q <-> p)"]) true
+    val () = ljSeq "LJ |- ~(p <-> ~p)"  ([], ["~(p <-> ~p)"]) true
+    val () = ljSeq "LJ p <-> q |- p"    (["p <-> q"], ["p"]) false
+    (* a hypothesis needed twice *)
+    val () = ljSeq "LJ ~(~~p -> p) |-"  (["~(~~p -> p)"], []) true
+    val () = ljSeq "LJ |- ~~(p | ~p)"   ([], ["~~(p | ~p)"]) true
+    val () = ljSeq "LJ |- ~~(Peirce)"   ([], ["~~(((p -> q) -> p) -> p)"]) true
+    val () = ljSeq "LJ |- ((p | (p -> q)) -> q) -> q"
+      ([], ["((p | (p -> q)) -> q) -> q"]) true
+    val () = ljSeq "LJ |- ~~p -> p"     ([], ["~~p -> p"]) false
+    (* by Glivenko, ~~phi is an LJ theorem exactly when phi is a tautology *)
+    val () = List.app
+      (fn s => checkBool ("Glivenko " ^ s)
+                 (L.isTautology (parse s), S.isThm S.LJ (nt (nt (parse s)))))
+      corpus
+
+    val () = section "check: LJ rules with a weakened premise"
+    fun weakR (x, d) = S.WeakR (S.Cut (x, d, S.Ax x))     (* x at the head *)
+    fun weakRt (x, d) = S.WeakR (S.Cut (x, S.Ax x, d))    (* x at the end  *)
+    val () = check "LJ A |- A | B from A |- A"
+      (seqEq (S.check S.LJ (S.OrR (weakRt (B, S.Ax A)))) ([A], [disj A B]))
+    val () = check "LJ B |- A | B from B |- B"
+      (seqEq (S.check S.LJ (S.OrR (weakR (A, S.Ax B)))) ([B], [disj A B]))
+    val () = checkRaises "LJ OrR over a two-formula premise"
+      (fn () => S.check S.LJ (S.OrR (S.NotR (S.Ax A))))
+    val () = checkRaises "LJ OrR over a weakened two-formula premise"
+      (fn () => S.check S.LJ (S.OrR (weakR (B, S.NotR (S.Ax A)))))
+    val () = checkRaises "LJ weakening alone gives no second formula"
+      (fn () => S.check S.LJ (weakR (B, S.Ax A)))
+
+    val () = section "cutElim: LJ"
+    fun ljCut name d =
+      let val want = S.check S.LJ d
+          val r = S.cutElim S.LJ d
+      in check name (S.isCutFree r andalso S.proves S.LJ r want) end
+    val () = ljCut "LJ p |- ~p -> q"
+      (S.Cut (L.TrueP, S.TopR,
+         S.WeakL (S.Cut (L.TrueP, S.Ax L.TrueP,
+           S.ImpR (S.WeakR (S.Cut (q, S.NotL (S.Ax p), S.Ax q)))))))
+    val () = ljCut "LJ cut on a disjunction"
+      (S.Cut (disj p q, valOf (S.prove S.LJ ([p], [disj p q])),
+                        valOf (S.prove S.LJ ([disj p q], [disj q p]))))
+    val () = ljCut "LJ cut on a biconditional"
+      (S.Cut (L.Iff (p, q), valOf (S.prove S.LJ ([L.Iff (q, p)], [L.Iff (p, q)])),
+                            valOf (S.prove S.LJ ([L.Iff (p, q), p], [q]))))
   in
     Harness.run ()
   end
