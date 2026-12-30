@@ -20,9 +20,11 @@
        1 / true      the constant TrueP
        0 / false     the constant FalseP
        identifiers   variables (letter/underscore then alnum/underscore)
+       "any text"    a variable with any other name; \" and \\ inside the
+                     quotes stand for a quote and a backslash
 
    `pretty` round-trips: `parse (pretty p)` is logically equivalent to `p`
-   (constants render as `1`/`0`). *)
+   (constants render as `1`/`0`, names that are not identifiers in quotes). *)
 
 signature LOGIC =
 sig

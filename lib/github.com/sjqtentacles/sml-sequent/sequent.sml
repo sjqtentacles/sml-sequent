@@ -39,7 +39,7 @@
        checks top-down whether the derivation reconstructs it, choosing the
        principal anywhere in the relevant zone and comparing contexts as
        MULTISETS up to connective commutativity (`canonProp`).  This tolerates
-       the non-head-normal proofs that backward search naturally produces.
+       proofs that are not head-normal.
 
    ADDITIVE binary rules.  Binary rules SHARE their ambient context additively
    (`mergeZ` collapses duplicates), so contraction is absorbed and search need
@@ -51,6 +51,12 @@
          weakRhead (X, d) = WeakR (Cut (X, d, Ax X))   (* prepend X, succedent  *)
    (and `*tail` variants that append).  `chk`, `isCutFree`, `cutElim`, and
    `recon` all recognise this encoding and treat it as admissible weakening.
+   Exchange has an encoding of the same kind, which moves a formula X that the
+   premise already has to the head of its zone:
+         exchL (X, d) = WeakL (Cut (X, WeakL (Ax X), d))
+         exchR (X, d) = WeakR (Cut (X, d, WeakR (Ax X)))
+   `prove` uses it to put each principal formula where `chk` reads it, so the
+   positional reading of its output is the goal, formula for formula.
 
    Contexts are matched as MULTISETS (order-insensitive, multiplicity-sensitive)
    via Logic.pretty-sorted comparison.  Every sequent returned by `check` /
@@ -182,6 +188,45 @@ struct
                   else (case r of Ax _ => Cut (x, newBase, r) | _ => Cut (x, l, r))
        | _ => (case r of Ax _ => Cut (x, newBase, r) | _ => Cut (x, l, r)))
 
+  (* the encoded exchanges: x moves to the head of its zone.  When d is `Ax x`
+     the shape reads as a weakening, but then there is nothing to move. *)
+  fun exchL (x, d) = WeakL (Cut (x, WeakL (Ax x), d))
+  fun exchR (x, d) = WeakR (Cut (x, d, WeakR (Ax x)))
+
+  fun isAx (x, Ax y) = propEq x y
+    | isAx _ = false
+
+  (* recognise them, given the premise of the WeakL / WeakR node *)
+  fun exchangedL (Cut (x, WeakL m, d)) =
+        if isAx (x, m) andalso not (isAx (x, d)) then SOME (x, d) else NONE
+    | exchangedL _ = NONE
+  fun exchangedR (Cut (x, d, WeakR m)) =
+        if isAx (x, m) andalso not (isAx (x, d)) then SOME (x, d) else NONE
+    | exchangedR _ = NONE
+
+  (* remove the LAST occurrence of x: an exchange takes that one, so that a
+     second exchange of an equal formula does not pick up the first again *)
+  fun removeLast (x, xs) = Option.map List.rev (removeOne (x, List.rev xs))
+
+  fun toHead (x, zone) =
+    case removeLast (x, zone) of
+        SOME rest => x :: rest
+      | NONE => raise Invalid "exchange: formula is not in the premise"
+
+  (* d reads its zone as `from`; add the exchanges (`exch`) that make it read
+     `to`, a permutation of it *)
+  fun arrange exch (from, to) d =
+    let
+      fun go (moved, to, from) =
+        if to = from then List.foldl exch d moved
+        else case to of
+                 [] => d
+               | x :: to' =>
+                   (case removeLast (x, from) of
+                        SOME from' => go (x :: moved, to', from')
+                      | NONE => d)
+    in go ([], to, from) end
+
   (* multiset union that collapses duplicate formulas (set-union per formula).
      This is what makes the binary rules ADDITIVE / contraction-absorbing: a
      formula shared by both premise contexts contributes a single copy to the
@@ -206,8 +251,24 @@ struct
 
   fun fail msg = raise Invalid msg
 
-  (* compute the RAW (un-canonicalised) end-sequent of d, validating each rule. *)
-  fun chk sys d : sequent =
+  (* compute the RAW (un-canonicalised) end-sequent of d, validating each rule.
+     `chkNode true` also fails on a node with more than one succedent formula,
+     the LJ discipline; `chkRule` leaves out that test for d itself. *)
+  fun chkNode single sys d : sequent =
+    let val seq = chkRule single sys d
+    in
+      if single andalso List.length (#2 seq) > 1
+      then fail "LJ: succedent has more than one formula"
+      else seq
+    end
+
+  (* a premise  G |- a, b, which LJ writes as a weakening of a one-formula proof *)
+  and chkPair single sys d =
+    if Option.isSome (rightWeakened d) then chkRule single sys d
+    else chkNode single sys d
+
+  and chkRule single sys d : sequent =
+    let val chk = chkNode single in
     case d of
         Ax a => ([a], [a])
       | TopR => ([], [L.TrueP])
@@ -230,7 +291,7 @@ struct
                 (mergeZ (g1, g2), L.And (a, b) :: mergeZ (dd1, dd2))
             | _ => fail "AndR: each premise needs a succedent formula")
       | OrR d1 =>
-          (case chk sys d1 of
+          (case chkPair single sys d1 of
               (g, a :: b :: dd) => (g, L.Or (a, b) :: dd)
             | _ => fail "OrR: premise needs two succedent formulas")
       | OrL (d1, d2) =>
@@ -255,7 +316,7 @@ struct
                 else fail "IffR: premise formulas do not align"
             | _ => fail "IffR: premise shapes wrong")
       | IffL (d1, d2) =>
-          (case (chk sys d1, chk sys d2) of
+          (case (chk sys d1, chkPair single sys d2) of
               ((a :: b :: g1, dd1), (g2, a' :: b' :: dd2)) =>
                 if propEq a a' andalso propEq b b'
                 then (principalL sys (L.Iff (a, b),
@@ -270,8 +331,13 @@ struct
                  WeakL (Cut (X, Ax X, base))
              where X is the weakened formula and `base` the real subproof; the
              `Ax X` marker makes X recoverable.  This is admissible weakening, so
-             it is sound to accept.  Any other WeakL shape is a structural no-op. *)
-          (case d1 of
+             it is sound to accept.  An encoded exchange moves X to the head.
+             Any other WeakL shape is a structural no-op. *)
+          (case exchangedL d1 of
+              SOME (x, base) =>
+                let val (g, dd) = chk sys base in (toHead (x, g), dd) end
+            | NONE =>
+           case d1 of
               Cut (x, l, r) =>
                 (case (l, r) of
                     (_, Ax xr) =>
@@ -291,8 +357,13 @@ struct
       | WeakR d1 =>
           (* Functional right-weakening.  Two encodings:
                WeakR (Cut (X, base, Ax X))  -> prepend X to the succedent
-               WeakR (Cut (X, Ax X, base))  -> append  X to the succedent *)
-          (case d1 of
+               WeakR (Cut (X, Ax X, base))  -> append  X to the succedent
+             and the encoded exchange, as for WeakL. *)
+          (case exchangedR d1 of
+              SOME (x, base) =>
+                let val (g, dd) = chk sys base in (g, toHead (x, dd)) end
+            | NONE =>
+           case d1 of
               Cut (x, l, r) =>
                 (case (l, r) of
                     (Ax xl, _) =>
@@ -320,6 +391,9 @@ struct
                     NONE => fail "Cut: cut formula not in right premise antecedent"
                   | SOME g2' => (mergeZ (g1, g2'), mergeZ (dd1', dd2)))
           end
+    end
+
+  fun chk sys d = chkNode false sys d
 
   (* ---- tolerant multi-reading checker -----------------------------------
      `chk` above fixes the principal formula at the HEAD of each premise zone.
@@ -427,14 +501,20 @@ struct
                     (List.filter (fn (x, _) => propEq x a) (picks dd2))))
                 (pairs2 g1))) (pairAll sys d2))) (chkAll sys d1))
       | WeakL d1 =>
-          (case d1 of
+          (case exchangedL d1 of
+              SOME (x, base) => List.filter (fn (g, dd) => mem (x, g)) (chkAll sys base)
+            | NONE =>
+           case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
                      SOME base => List.concat (map (fn (g, dd) => [(x :: g, dd), (g @ [x], dd)]) (chkAll sys base))
                    | NONE => chkAll sys d1)
             | _ => chkAll sys d1)
       | WeakR d1 =>
-          (case d1 of
+          (case exchangedR d1 of
+              SOME (x, base) => List.filter (fn (g, dd) => mem (x, dd)) (chkAll sys base)
+            | NONE =>
+           case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
                      SOME base => List.concat (map (fn (g, dd) => [(g, x :: dd), (g, dd @ [x])]) (chkAll sys base))
@@ -452,52 +532,6 @@ struct
         (case rightWeakened d of
              SOME (x, base) => map (fn (g, dd) => (g, x :: dd)) (chkAll LJ base)
            | NONE => [])
-
-  fun checkSystem (sys, (g, d) : sequent) =
-    case sys of
-        LK => ()
-      | LJ => if List.length d <= 1 then ()
-              else fail "LJ: succedent has more than one formula"
-
-  (* validate LJ discipline at every node *)
-  fun chkLJ d : sequent =
-    let val seq = chk LJ d
-        val () = checkSystem (LJ, seq)
-        (* the G |- a, b premises, which LJ writes as a weakening *)
-        fun chkPair d1 =
-          case rightWeakened d1 of
-              SOME (_, base) => ignore (chkLJ base)
-            | NONE => ignore (chkLJ d1)
-        (* also recurse to check premises obey single-conclusion *)
-        val () =
-          case d of
-              NotL d1 => ignore (chkLJ d1)
-            | NotR d1 => ignore (chkLJ d1)
-            | AndL d1 => ignore (chkLJ d1)
-            | OrR  d1 => chkPair d1
-            | ImpR d1 => ignore (chkLJ d1)
-            | AndR (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | OrL  (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | ImpL (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | IffR (d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | IffL (d1, d2) => (ignore (chkLJ d1); chkPair d2)
-            | WeakL d1 =>
-                (case d1 of
-                    Cut (x, l, r) =>
-                      (case weakBase (x, l, r) of
-                           SOME base => ignore (chkLJ base)
-                         | NONE => ignore (chkLJ d1))
-                  | _ => ignore (chkLJ d1))
-            | WeakR d1 =>
-                (case d1 of
-                    Cut (x, l, r) =>
-                      (case weakBase (x, l, r) of
-                           SOME base => ignore (chkLJ base)
-                         | NONE => ignore (chkLJ d1))
-                  | _ => ignore (chkLJ d1))
-            | Cut (_, d1, d2) => (ignore (chkLJ d1); ignore (chkLJ d2))
-            | _ => ()
-    in seq end
 
   (* ---- goal-directed checker --------------------------------------------
      Rather than enumerate every reading (exponential), check top-down whether a
@@ -581,7 +615,11 @@ struct
                orelse reconPair sys (d2, tg, (a, b), [])) | _ => false)
             (List.filter (fn (p, _) => isIff p) (picks tg))
       | WeakL d1 =>
-          (case d1 of
+          (case exchangedL d1 of
+              SOME (x, base) =>
+                mem (canonProp x, map canonProp tg) andalso recon sys (base, (tg, td))
+            | NONE =>
+           case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
                      SOME base =>
@@ -591,7 +629,11 @@ struct
                    | NONE => recon sys (d1, (tg, td)))
             | _ => recon sys (d1, (tg, td)))
       | WeakR d1 =>
-          (case d1 of
+          (case exchangedR d1 of
+              SOME (x, base) =>
+                mem (canonProp x, map canonProp td) andalso recon sys (base, (tg, td))
+            | NONE =>
+           case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
                      SOME base =>
@@ -613,22 +655,19 @@ struct
                orelse (propEq x a andalso recon LJ (base, (tg, [b])))
            | NONE => false)
 
-  (* canonical end-sequent, tolerant of exchange: every valid reading agrees up
-     to multiset equality, so we expose the first nondeterministic reading.  For
-     head-normal proofs (including all hand-built derivations) this is exactly
-     the positional reading; for any proof `prove` emits it is total and
-     correct. *)
+  (* the positional reading, with the LJ discipline checked for LJ *)
+  fun positional sys d = chkNode (sys = LJ) sys d
+
+  (* canonical end-sequent.  It is the positional reading whenever there is one,
+     and for a proof from `prove` or `cutElim` that is its goal.  A hand-built
+     derivation without one gets the first of its other readings: also a sequent
+     it proves, but perhaps not the only one. *)
   fun check sys d =
-    let
-      (* positional reading: correct for head-normal proofs *)
-      val positional = case sys of LK => chk LK | LJ => chkLJ
-    in
-      canon (positional d
-             handle Invalid _ =>
-               (case chkAll sys d of
-                    r :: _ => r
-                  | [] => fail "check: derivation has no valid reading"))
-    end
+    canon (positional sys d
+           handle Invalid _ =>
+             (case chkAll sys d of
+                  r :: _ => r
+                | [] => fail "check: derivation has no valid reading"))
 
   fun proves sys d seq =
     recon sys (d, seq) handle Invalid _ => false
@@ -645,14 +684,20 @@ struct
       | OrR  d1 => isCutFree d1
       | ImpR d1 => isCutFree d1
       | WeakL d1 =>
-          (case d1 of
+          (case exchangedL d1 of
+              SOME (_, base) => isCutFree base
+            | NONE =>
+           case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
                      SOME base => isCutFree base
                    | NONE => isCutFree d1)
             | _ => isCutFree d1)
       | WeakR d1 =>
-          (case d1 of
+          (case exchangedR d1 of
+              SOME (_, base) => isCutFree base
+            | NONE =>
+           case d1 of
               Cut (x, l, r) =>
                 (case weakBase (x, l, r) of
                      SOME base => isCutFree base
@@ -667,7 +712,8 @@ struct
   (* ------------------------------------------------------------------ search *)
 
   (* Backward proof search.  We build derivations the `check` checker accepts:
-     each rule's principal formula sits at the HEAD of its zone, binary rules
+     each rule's principal formula sits at the HEAD of its zone (moved there by
+     an encoded exchange if need be), binary rules
      merge their side contexts (additive / contraction-absorbing), and the
      leaves are the minimal sequents [P]|-[P] (Ax), []|-[1] (TopR), [0]|-[] (BotL)
      possibly WEAKENED up to the goal sequent via the encoded weakening nodes
@@ -742,25 +788,22 @@ struct
           SOME p => SOME (weakenUp (Ax p, ([p], [p]), (g, d)))
         | NONE => NONE)
 
-  (* accept a candidate proof only if the independent checker reconstructs it to
-     EXACTLY the current goal (g,d); otherwise reject. *)
-  fun accept (g, d) cand =
-    if proves LK cand (g, d) then SOME cand else NONE
+  (* accept a candidate proof only if the independent checker reads it as EXACTLY
+     the current goal, order included; otherwise reject. *)
+  fun accept sys goal cand =
+    if (positional sys cand = goal handle Invalid _ => false) then SOME cand else NONE
 
-  (* Head-directed LK search.  Each `check` rule places the formula it introduces at
-     the HEAD of the relevant conclusion zone, so we keep the proof in
-     head-normal form: we only ever decompose the formula currently at the head
-     of a zone.  That way the conclusion head produced by a child rule is exactly
-     the principal its parent rule reads, and `check` reconstructs the proof to
-     the intended sequent.  We try (in order) the antecedent head, then the
-     succedent head; atomic heads that cannot drive a rule are rotated to the
-     back so the next compound surfaces, with a bounded number of rotations. *)
+  (* LK search.  Every proof returned reads, positionally, as exactly the goal it
+     was asked for.  A rule leaves the formula it introduces at the HEAD of its
+     conclusion zone; when the goal has it elsewhere, exchanges put it there.  We
+     try each antecedent formula, then each succedent formula. *)
   fun search fuel (g, d) : deriv option =
     if fuel <= 0 then NONE
     else
       case closeAxiom (g, d) of
-          SOME pf => if proves LK pf (g, d) then SOME pf
-                     else stepRules fuel (g, d)
+          SOME pf => (case accept LK (g, d) pf of
+                          NONE => stepRules fuel (g, d)
+                        | some => some)
         | NONE => stepRules fuel (g, d)
 
   (* try every antecedent formula as the head, then every succedent formula. *)
@@ -769,38 +812,38 @@ struct
           SOME pf => SOME pf
         | NONE => tryRightAt fuel (g, d) [] d
 
-  (* focus on antecedent formula f (with the rest = before@after, f restored to
-     head of the zone we pass down so check reads it). *)
+  (* focus on antecedent formula f (with the rest = before@after) *)
   and tryLeftAt fuel (g, d) bef aft =
       case aft of
           [] => NONE
         | f :: fs =>
             let val rest = bef @ fs
+                fun accepted pf = accept LK (g, d) (arrange exchL (f :: rest, g) pf)
                 val here =
                   case f of
                       L.And (a, b) =>
                         (case search (fuel - 1) (a :: b :: rest, d) of
-                            SOME pf => accept (g, d) (AndL pf) | NONE => NONE)
+                            SOME pf => accepted (AndL pf) | NONE => NONE)
                     | L.Not a =>
                         (case search (fuel - 1) (rest, a :: d) of
-                            SOME pf => accept (g, d) (NotL pf) | NONE => NONE)
+                            SOME pf => accepted (NotL pf) | NONE => NONE)
                     | L.Or (a, b) =>
                         (case search (fuel - 1) (a :: rest, d) of
                             SOME p1 =>
                               (case search (fuel - 1) (b :: rest, d) of
-                                  SOME p2 => accept (g, d) (OrL (p1, p2)) | NONE => NONE)
+                                  SOME p2 => accepted (OrL (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | L.Imp (a, b) =>
                         (case search (fuel - 1) (rest, a :: d) of
                             SOME p1 =>
                               (case search (fuel - 1) (b :: rest, d) of
-                                  SOME p2 => accept (g, d) (ImpL (p1, p2)) | NONE => NONE)
+                                  SOME p2 => accepted (ImpL (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | L.Iff (a, b) =>
                         (case search (fuel - 1) (a :: b :: rest, d) of
                             SOME p1 =>
                               (case search (fuel - 1) (rest, a :: b :: d) of
-                                  SOME p2 => accept (g, d) (IffL (p1, p2)) | NONE => NONE)
+                                  SOME p2 => accepted (IffL (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | _ => NONE
             in
@@ -814,28 +857,29 @@ struct
           [] => NONE
         | f :: fs =>
             let val rest = bef @ fs
+                fun accepted pf = accept LK (g, d) (arrange exchR (f :: rest, d) pf)
                 val here =
                   case f of
                       L.Or (a, b) =>
                         (case search (fuel - 1) (g, a :: b :: rest) of
-                            SOME pf => accept (g, d) (OrR pf) | NONE => NONE)
+                            SOME pf => accepted (OrR pf) | NONE => NONE)
                     | L.Imp (a, b) =>
                         (case search (fuel - 1) (a :: g, b :: rest) of
-                            SOME pf => accept (g, d) (ImpR pf) | NONE => NONE)
+                            SOME pf => accepted (ImpR pf) | NONE => NONE)
                     | L.Not a =>
                         (case search (fuel - 1) (a :: g, rest) of
-                            SOME pf => accept (g, d) (NotR pf) | NONE => NONE)
+                            SOME pf => accepted (NotR pf) | NONE => NONE)
                     | L.And (a, b) =>
                         (case search (fuel - 1) (g, a :: rest) of
                             SOME p1 =>
                               (case search (fuel - 1) (g, b :: rest) of
-                                  SOME p2 => accept (g, d) (AndR (p1, p2)) | NONE => NONE)
+                                  SOME p2 => accepted (AndR (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | L.Iff (a, b) =>
                         (case search (fuel - 1) (a :: g, b :: rest) of
                             SOME p1 =>
                               (case search (fuel - 1) (b :: g, a :: rest) of
-                                  SOME p2 => accept (g, d) (IffR (p1, p2)) | NONE => NONE)
+                                  SOME p2 => accepted (IffR (p1, p2)) | NONE => NONE)
                           | NONE => NONE)
                     | _ => NONE
             in
@@ -902,16 +946,19 @@ struct
      it is abandoned; a shortest proof never repeats a sequent, and there are
      finitely many over the subformulas of the goal, so this is complete and
      terminates.  `intuitionistic` only prunes: it answers without building a
-     derivation, so hopeless left premises are not searched. *)
+     derivation, so hopeless left premises are not searched.  As in LK, a proof
+     reads positionally as exactly its goal. *)
   fun searchLJ hist (g, d) : deriv option =
     case closeAxiom (g, d) of
         SOME pf => SOME pf
       | NONE =>
           (case bagRemove (fn f => isAnd f orelse isOr f, g) of
-               SOME (L.And (a, b), rest) =>
-                 Option.map AndL (searchLJ hist (a :: b :: rest, d))
-             | SOME (L.Or (a, b), rest) =>
-                 both OrL (hist, (a :: rest, d), (b :: rest, d))
+               SOME (f as L.And (a, b), rest) =>
+                 Option.map (arrange exchL (f :: rest, g) o AndL)
+                            (searchLJ hist (a :: b :: rest, d))
+             | SOME (f as L.Or (a, b), rest) =>
+                 Option.map (arrange exchL (f :: rest, g))
+                            (both OrL (hist, (a :: rest, d), (b :: rest, d)))
              | _ =>
                  (case d of
                       [L.Imp (a, b)] => Option.map ImpR (searchLJ hist (a :: g, [b]))
@@ -935,7 +982,8 @@ struct
             SOME pf => SOME (weakRtail (b, pf))
           | NONE => Option.map (fn pf => weakRhead (a, pf)) (sub b)
       fun left (f, rest) =
-        case f of
+        Option.map (arrange exchL (f :: rest, g))
+        (case f of
             L.Not a =>
               Option.map (fn pf => List.foldl weakRhead (NotL pf) d)
                          (sub a)
@@ -952,7 +1000,7 @@ struct
                    NONE => NONE
                  | SOME p2 => Option.map (fn p1 => IffL (p1, p2))
                                          (searchLJ hist (a :: b :: rest, d)))
-          | _ => NONE
+          | _ => NONE)
       val right =
         case d of
             [L.Or (a, b)] => Option.map OrR (either (a, b))
@@ -989,9 +1037,9 @@ struct
       case candidate of
           NONE => NONE
         | SOME pf =>
-            (* trust-but-verify: the independent checker must accept it for the
-               requested system and exact end-sequent. *)
-            if proves sys pf seq then SOME pf else NONE
+            (* trust-but-verify: the independent checker must read it as the
+               exact end-sequent in the requested system. *)
+            accept sys seq pf
     end
 
   fun provable sys seq = Option.isSome (prove sys seq)
@@ -1021,8 +1069,8 @@ struct
            cutElim total and its post-conditions (same end-sequent, cut-free)
            hold on the whole corpus.
 
-     A generous step cap guards against non-termination; tests assert it is not
-     hit on the corpus. *)
+     A generous step cap guards against non-termination; past it the whole
+     end-sequent is proved afresh. *)
 
   val cutStepCap = 100000
   exception CapHit
@@ -1052,14 +1100,20 @@ struct
           | OrR  d1 => OrR  (elim d1)
           | ImpR d1 => ImpR (elim d1)
           | WeakL d1 =>
-              (case d1 of
+              (case exchangedL d1 of
+                  SOME (x, base) => exchL (x, elim base)
+                | NONE =>
+               case d1 of
                   Cut (x, l, r) =>
                     (case weakBase (x, l, r) of
                          SOME base => WeakL (encodeWeakL (x, l, r, elim base))
                        | NONE => WeakL (elim d1))
                 | _ => WeakL (elim d1))
           | WeakR d1 =>
-              (case d1 of
+              (case exchangedR d1 of
+                  SOME (x, base) => exchR (x, elim base)
+                | NONE =>
+               case d1 of
                   Cut (x, l, r) =>
                     (case weakBase (x, l, r) of
                          SOME base => WeakR (encodeWeakR (x, l, r, elim base))
@@ -1089,21 +1143,34 @@ struct
         in
           (* (a) axiom cuts *)
           case (d1, d2) of
-              (Ax x, _) => if propEq x a then d2 else fallback (a, d1, d2, endSeq)
-            | (_, Ax x) => if propEq x a then d1 else fallback (a, d1, d2, endSeq)
+              (Ax x, _) => settled (if propEq x a then SOME d2 else NONE, endSeq)
+            | (_, Ax x) => settled (if propEq x a then SOME d1 else NONE, endSeq)
             | _ =>
               (* (b) principal cut: cut formula introduced on both sides *)
-              (case principal (a, d1, d2) of
-                  SOME reduced =>
-                    (* verify the reduction preserves the end-sequent and is fully
-                       reducible; otherwise fall back safely. *)
-                    ((let val r = elim reduced
-                      in if proves sys r (canon endSeq) then r
-                         else fallback (a, d1, d2, endSeq)
-                      end)
-                     handle Invalid _ => fallback (a, d1, d2, endSeq))
-                | NONE => fallback (a, d1, d2, endSeq))
+              settled (Option.map elim (principal (a, introduction d1, introduction d2))
+                       handle Invalid _ => NONE, endSeq)
         end
+
+      (* a reduction is kept if it preserves the end-sequent, and is made to read
+         in the same order, on which the rules below it depend; otherwise fall
+         back to search. *)
+      and settled (reduced, endSeq) =
+        case Option.mapPartial (settle endSeq) reduced of
+            SOME r => r
+          | NONE => reprove sys endSeq
+
+      and settle (g, dd) r =
+        let val (g', dd') = chk sys r
+        in if sameBag (g, g') andalso sameBag (dd, dd')
+           then SOME (arrange exchL (g', g) (arrange exchR (dd', dd) r))
+           else NONE
+        end handle Invalid _ => NONE
+
+      (* the last rule of d that is not an exchange *)
+      and introduction d =
+        case (case d of WeakL d1 => exchangedL d1 | WeakR d1 => exchangedR d1 | _ => NONE) of
+            SOME (_, base) => introduction base
+          | NONE => d
 
       (* principal-cut reductions on the connective.  Returns a derivation (which
          may itself contain smaller cuts; `elim` is re-run on it). *)
@@ -1130,18 +1197,15 @@ struct
                  | _ => NONE)
           | _ => NONE
 
-      and fallback (a, d1, d2, endSeq) = reprove sys endSeq
-
       (* check first: an input that does not check is reported as such.  `elim`
          reads the inner cuts positionally, which can fail on premises `check`
-         accepts in another order; then the end-sequent is proved afresh. *)
+         accepts in another order; then, or past the step cap, the end-sequent is
+         proved afresh. *)
       val want = check sys d
-      val result = elim d handle Invalid _ => reprove sys want
+      val result = settle want (elim d) handle Invalid _ => NONE | CapHit => NONE
     in
-      if isCutFree result andalso proves sys result want
-      then result
-      else reprove sys want
+      case result of
+          SOME r => if isCutFree r andalso check sys r = want then r else reprove sys want
+        | NONE => reprove sys want
     end
 end
-
-

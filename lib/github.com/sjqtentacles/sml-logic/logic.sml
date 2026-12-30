@@ -8,7 +8,7 @@
        orE  ::= andE ( ('|'|'||')  andE )*            left assoc
        andE ::= notE ( ('&'|'&&')  notE )*            left assoc
        notE ::= ('!'|'~') notE | atom
-       atom ::= var | '1'|'true' | '0'|'false' | '(' iff ')'
+       atom ::= var | '"' quoted var '"' | '1'|'true' | '0'|'false' | '(' iff ')'
 
    Normal forms go through NNF (eliminate ->, <->, push ! to variables), then
    distribute for CNF / DNF. *)
@@ -34,10 +34,11 @@ struct
       TVar of string | TNot | TAnd | TOr | TImp | TIff
     | TLP | TRP | TTrue | TFalse
 
+  fun isIdStart c = Char.isAlpha c orelse c = #"_"
+  fun isIdChar  c = Char.isAlphaNum c orelse c = #"_"
+
   fun tokenize s =
     let
-      fun isIdStart c = Char.isAlpha c orelse c = #"_"
-      fun isIdChar  c = Char.isAlphaNum c orelse c = #"_"
       fun takeId chars =
         let
           fun go (acc, c :: cs) =
@@ -45,6 +46,14 @@ struct
                 else (String.implode (List.rev acc), c :: cs)
             | go (acc, []) = (String.implode (List.rev acc), [])
         in go ([], chars) end
+      (* the rest of a quoted name; \ escapes only itself and the quote *)
+      fun takeQuoted (acc, #"\"" :: cs) = (String.implode (List.rev acc), cs)
+        | takeQuoted (acc, #"\\" :: c :: cs) =
+            if c = #"\"" orelse c = #"\\" then takeQuoted (c :: acc, cs)
+            else raise Parse "bad escape in quoted name"
+        | takeQuoted (_, [#"\\"]) = raise Parse "unterminated quoted name"
+        | takeQuoted (acc, c :: cs) = takeQuoted (c :: acc, cs)
+        | takeQuoted (_, []) = raise Parse "unterminated quoted name"
       fun lex [] = []
         | lex (c :: rest) =
             if Char.isSpace c then lex rest
@@ -64,6 +73,9 @@ struct
                            #"-" :: #">" :: r => TIff :: lex r
                          | #"=" :: #">" :: r => TIff :: lex r
                          | _ => raise Parse "expected '<->' or '<=>'")
+              | #"\"" =>
+                  let val (name, r) = takeQuoted ([], rest)
+                  in TVar name :: lex r end
               | #"1" => TTrue :: lex rest
               | #"0" => TFalse :: lex rest
               | _ =>
@@ -132,6 +144,17 @@ struct
   (* ---------------------------------------------------------------- *)
   (* pretty-printer (minimal parentheses)                              *)
 
+  (* a name `parse` would not read back as this variable is quoted *)
+  fun prettyName s =
+    let
+      val plain = s <> "" andalso isIdStart (String.sub (s, 0))
+                  andalso List.all isIdChar (String.explode s)
+                  andalso s <> "true" andalso s <> "false"
+      fun esc #"\"" = "\\\""
+        | esc #"\\" = "\\\\"
+        | esc c = String.str c
+    in if plain then s else "\"" ^ String.translate esc s ^ "\"" end
+
   fun pretty p =
     let
       (* returns (text, precedence): 1 Iff, 2 Imp, 3 Or, 4 And, 5 Not, 6 atom *)
@@ -146,7 +169,7 @@ struct
         in (la ^ " " ^ opS ^ " " ^ rb, lvl) end
       and go TrueP = ("1", 6)
         | go FalseP = ("0", 6)
-        | go (Var s) = (s, 6)
+        | go (Var s) = (prettyName s, 6)
         | go (Not q) =
             let val (s, pc) = go q
             in (if pc < 5 then "!(" ^ s ^ ")" else "!" ^ s, 5) end
@@ -201,25 +224,33 @@ struct
   (* ---------------------------------------------------------------- *)
   (* truth tables / decision procedures                                *)
 
-  (* enumerate all 2^k assignments; row r has bit (k-1-j) for variable j *)
-  fun allAssignments names =
+  (* all 2^k assignments, from all-false to all-true; the last variable varies
+     fastest *)
+  fun allAssignments [] = [[]]
+    | allAssignments (n :: ns) =
+        let val rest = allAssignments ns
+        in List.map (fn row => (n, false) :: row) rest
+           @ List.map (fn row => (n, true) :: row) rest
+        end
+
+  (* does some assignment satisfy `pred`? Tries them one at a time, in the same
+     order, and stops at the first; never counts or lists all 2^k. (`pred` gets
+     the bindings in reverse order, which `envOf` does not mind.) *)
+  fun existsAssignment names pred =
     let
-      val k = List.length names
-      fun pow2 0 = 1 | pow2 n = 2 * pow2 (n - 1)
-      val total = pow2 k
-      fun bitOf (r, j) =
-        (r div (pow2 (k - 1 - j))) mod 2 = 1
-      fun rowOf r =
-        List.tabulate (k, fn j => (List.nth (names, j), bitOf (r, j)))
-    in List.tabulate (total, rowOf) end
+      fun go ([], row) = pred row
+        | go (n :: ns, row) =
+            go (ns, (n, false) :: row) orelse go (ns, (n, true) :: row)
+    in go (names, []) end
 
   fun truthTable p =
     let val names = vars p
     in List.map (fn row => (row, eval (envOf row) p)) (allAssignments names) end
 
-  fun isTautology p = List.all (fn (_, v) => v) (truthTable p)
-  fun isContradiction p = List.all (fn (_, v) => not v) (truthTable p)
-  fun isSatisfiable p = List.exists (fn (_, v) => v) (truthTable p)
+  fun isSatisfiable p =
+    existsAssignment (vars p) (fn row => eval (envOf row) p)
+  fun isContradiction p = not (isSatisfiable p)
+  fun isTautology p = isContradiction (Not p)
 
   fun equiv p q =
     let
@@ -227,14 +258,17 @@ struct
                     (fn (x, a) => if List.exists (fn z => z = x) a then a else a @ [x])
                     [] (vars p @ vars q)
     in
-      List.all (fn row => eval (envOf row) p = eval (envOf row) q)
-               (allAssignments names)
+      not (existsAssignment names
+             (fn row => eval (envOf row) p <> eval (envOf row) q))
     end
 
   (* ---------------------------------------------------------------- *)
   (* normal forms                                                      *)
 
-  fun toNNF p =
+  (* NNF with `<->` expanded as a disjunction of conjunctions, or, for
+     `conjIff`, as a conjunction of disjunctions. toCNF needs the latter:
+     distributing over the former squares the clause count at each nesting. *)
+  fun nnfWith conjIff p =
     let
       fun nnf TrueP = TrueP
         | nnf FalseP = FalseP
@@ -244,7 +278,8 @@ struct
         | nnf (Or (a, b)) = Or (nnf a, nnf b)
         | nnf (Imp (a, b)) = Or (nnfNot a, nnf b)
         | nnf (Iff (a, b)) =
-            Or (And (nnf a, nnf b), And (nnfNot a, nnfNot b))
+            if conjIff then And (Or (nnfNot a, nnf b), Or (nnf a, nnfNot b))
+            else Or (And (nnf a, nnf b), And (nnfNot a, nnfNot b))
       and nnfNot TrueP = FalseP
         | nnfNot FalseP = TrueP
         | nnfNot (Var s) = Not (Var s)
@@ -253,8 +288,11 @@ struct
         | nnfNot (Or (a, b)) = And (nnfNot a, nnfNot b)
         | nnfNot (Imp (a, b)) = And (nnf a, nnfNot b)
         | nnfNot (Iff (a, b)) =
-            Or (And (nnf a, nnfNot b), And (nnfNot a, nnf b))
+            if conjIff then And (Or (nnf a, nnf b), Or (nnfNot a, nnfNot b))
+            else Or (And (nnf a, nnfNot b), And (nnfNot a, nnf b))
     in nnf p end
+
+  val toNNF = nnfWith false
 
   fun toCNF p =
     let
@@ -264,7 +302,7 @@ struct
       fun go (And (a, b)) = And (go a, go b)
         | go (Or (a, b)) = dist (go a, go b)
         | go q = q
-    in go (toNNF p) end
+    in go (nnfWith true p) end
 
   fun toDNF p =
     let

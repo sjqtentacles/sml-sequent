@@ -26,6 +26,11 @@
    OrR (WeakR (Cut (a, d, Ax a))) for d : G |- b; the second premise of IffL
    takes the same form.
 
+   A rule reads its principal formula at the head of a zone.  To move a formula
+   X of the premise d there, wrap d in WeakL (Cut (X, WeakL (Ax X), d)), or
+   WeakR (Cut (X, d, WeakR (Ax X))) on the right.  Like weakening, this is not
+   counted as a cut.
+
    DETERMINISM
    -----------
    No FFI, threads, clock or randomness.  Rule selection in search is in a
@@ -72,7 +77,10 @@ sig
   (* ------------------------------------------------------------------ checker *)
   (* `check sys d` validates the derivation under the chosen system and returns
      the proved end-sequent, or raises Invalid.  For LJ it enforces the
-     single-conclusion discipline. *)
+     single-conclusion discipline.  For a derivation from `prove` or `cutElim`
+     the result is the sequent asked for.  A hand-built one is read with each
+     principal formula at the head of its zone; if that is not possible, the
+     result is one of the sequents it proves by picking them elsewhere. *)
   val check : system -> deriv -> sequent
 
   (* does `d` prove `seq` in `sys`? *)
